@@ -10,6 +10,7 @@ from app.ai_budget import AiError, UsageLedger
 from app.config import settings
 
 MAX_SNIPPET = 900
+MAX_PAGE = 2600          # characters kept from each page read in full (the passages most relevant to the query)
 # Tavily's own "knowledge" pages (company profiles) and social posts came back as noise in a live test.
 EXCLUDE_DOMAINS = ["tavily.com", "facebook.com", "instagram.com", "tiktok.com"]
 
@@ -48,19 +49,32 @@ class TavilyClient:
     def configured(self) -> bool:
         return bool(self.key)
 
-    async def search(self, query: str, *, topic: str = "news", time_range: str = "week", max_results: int = 4) -> list[dict]:
+    async def _post(self, path: str, body: dict, timeout: float = 30.0) -> httpx.Response:
+        try:
+            async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as c:
+                return await c.post(f"{self.base_url}{path}", json=body, headers={"Authorization": f"Bearer {self.key}"})
+        except httpx.HTTPError as exc:
+            raise AiError(f"Tavily request failed: {type(exc).__name__}") from exc
+
+    async def extract(self, urls: list[str], query: str, *, chunks: int = 4) -> list[dict]:
+        """The passages of each page most relevant to `query` (1 credit per 5 pages read). Pages that cannot be fetched are skipped."""
         if not self.configured:
             raise AiError("TAVILY_API_KEY is not set on the server")
-        await self.ledger.reserve(1, query)
-        body = {"query": query[:380], "search_depth": "basic", "topic": topic, "max_results": max_results, "chunks_per_source": 2,
-                "include_published_date": True, "time_range": time_range, "exclude_domains": EXCLUDE_DOMAINS}
-        try:
-            async with httpx.AsyncClient(timeout=30.0, transport=self._transport) as c:
-                r = await c.post(f"{self.base_url}/search", json=body, headers={"Authorization": f"Bearer {self.key}"})
-        except httpx.HTTPError as exc:
-            raise AiError(f"Tavily search failed: {type(exc).__name__}") from exc
-        if r.status_code == 200:
-            return parse_results(r.json(), max_results)
+        urls = urls[:10]
+        if not urls:
+            return []
+        await self.ledger.reserve(-(-len(urls) // 5), f"extract {len(urls)}")
+        r = await self._post("/extract", {"urls": urls, "query": query[:380], "chunks_per_source": chunks, "extract_depth": "basic", "format": "text"}, timeout=60.0)
+        if r.status_code != 200:
+            self._raise(r)
+        out = []
+        for x in (r.json().get("results") or []):
+            text = (x.get("raw_content") or "").strip()
+            if x.get("url") and text:
+                out.append({"url": x["url"], "content": text[:MAX_PAGE]})
+        return out
+
+    def _raise(self, r: httpx.Response) -> None:
         detail = ""
         try:
             j = r.json()
@@ -73,6 +87,21 @@ class TavilyClient:
         if r.status_code == 429 or r.status_code in (432, 433):
             raise AiError(f"Tavily says the plan's limit is reached ({r.status_code}): {detail}")
         raise AiError(f"Tavily HTTP {r.status_code}: {detail}")
+
+    async def search(self, query: str, *, topic: str = "news", time_range: str = "week", max_results: int = 4, include_domains: list[str] | None = None) -> list[dict]:
+        if not self.configured:
+            raise AiError("TAVILY_API_KEY is not set on the server")
+        await self.ledger.reserve(1, query)
+        body = {"query": query[:380], "search_depth": "basic", "topic": topic, "max_results": max_results, "chunks_per_source": 2,
+                "include_published_date": True, "time_range": time_range}
+        if include_domains:
+            body["include_domains"] = include_domains
+        else:
+            body["exclude_domains"] = EXCLUDE_DOMAINS
+        r = await self._post("/search", body)
+        if r.status_code == 200:
+            return parse_results(r.json(), max_results)
+        self._raise(r)
 
 
 ledger = UsageLedger("tavily", "credits", monthly_cap=settings.tavily_monthly_cap)

@@ -131,6 +131,19 @@ class BsdClient:
     async def team_form(self, team_id: int, last: int = 5) -> dict:
         return await self.get(f"teams/{int(team_id)}/form", {"last": int(last)})
 
+    async def league_standings(self, league_id: int) -> dict:
+        return await self.get(f"leagues/{int(league_id)}/standings")
+
+    async def team_fixtures(self, team_id: int, date_from: str, date_to: str) -> list[dict]:
+        page = await self.get(f"teams/{int(team_id)}/fixtures", {"date_from": date_from, "date_to": date_to, "limit": 30})
+        return page.get("results") or []
+
+    async def referee(self, referee_id: int) -> dict:
+        return await self.get(f"referees/{int(referee_id)}")
+
+    async def league(self, league_id: int) -> dict:
+        return await self.get(f"leagues/{int(league_id)}")
+
     async def team_squad(self, team_id: int) -> dict:
         # unfiltered: BSD's optional played_within_days filter drops long-term injured players (checked live)
         return await self.get(f"teams/{int(team_id)}/squad")

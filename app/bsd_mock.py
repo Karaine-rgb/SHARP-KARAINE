@@ -80,6 +80,16 @@ def handler(request: httpx.Request) -> httpx.Response:
         if ev is None:
             return httpx.Response(404, json={"error": True, "status": 404, "detail": "Not found."})
         return ok(ev)
+    if re.search(r"/leagues/\d+/standings/?$", path):
+        return ok({"league_id": 1, "standings": [], "zones": []})
+    if re.search(r"/teams/\d+/fixtures/?$", path):
+        return ok({"count": 0, "next": None, "results": []})
+    m = re.search(r"/referees/(\d+)/?$", path)
+    if m:
+        return ok({"id": int(m.group(1)), "name": "Mock Referee", "matches": 100, "avg_yellow_per_match": 4.0, "avg_red_per_match": 0.2, "avg_goals_per_match": 2.6, "avg_fouls_per_match": 22.0})
+    m = re.search(r"/leagues/(\d+)/?$", path)
+    if m:
+        return ok({"id": int(m.group(1)), "name": "Mock League"})
     m = re.search(r"/teams/(\d+)/form/?$", path)
     if m:
         return ok({"team_id": int(m.group(1)), "from_date": "2026-11-20T15:00:00+00:00", "to_date": "2026-12-12T15:00:00+00:00",

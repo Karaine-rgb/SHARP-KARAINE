@@ -14,6 +14,25 @@ NOW = datetime.now(timezone.utc)
 KO = NOW + timedelta(hours=5)
 
 
+STANDINGS = {"league_id": 1, "zones": [{"key": "cl", "label": "Champions League", "from": 1, "to": 4}, {"key": "rel", "label": "Relegation", "from": 18, "to": 20}],
+             "standings": [{"position": 4, "team_id": 11, "team_name": "Home FC", "played": 15, "pts": 26, "gd": 6, "form": "DLWDW", "zone": {"key": "cl", "label": "Champions League"}, "xgf": 26.5, "xga": 18.9},
+                           {"position": 12, "team_id": 12, "team_name": "Away FC", "played": 15, "pts": 20, "gd": 1, "form": "LDDWW", "zone": None}]}
+
+
+def _fx(date, home_id, home, away_id, away, status, hs=None, as_=None, league=1, rnd=None):
+    return {"event_date": f"{date}T15:00:00+00:00", "home_team_id": home_id, "home_team": home, "away_team_id": away_id, "away_team": away,
+            "status": status, "home_score": hs, "away_score": as_, "league_id": league, "round_name": rnd}
+
+
+KO_SIT = datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc)
+FIX_HOME = [_fx("2026-12-12", 11, "Home FC", 50, "Leeds", "finished", 0, 0), _fx("2026-12-16", 11, "Home FC", 51, "Cup Rivals", "finished", 4, 2, league=40, rnd="Quarterfinals"),
+            _fx("2026-12-19", 11, "Home FC", 12, "Away FC", "notstarted"), _fx("2026-12-26", 52, "Hull", 11, "Home FC", "notstarted")]
+FIX_AWAY = [_fx("2026-12-14", 53, "Hull", 12, "Away FC", "finished", 2, 1)]
+EVENT_FULL = {"id": 5, "league_id": 1, "home_team_id": 11, "away_team_id": 12, "home_team": "Home FC", "away_team": "Away FC", "event_date": KO_SIT.isoformat(), "status": "notstarted",
+              "round_name": "Round 16", "is_local_derby": False, "travel_distance_km": 283, "weather": {"description": "rain", "temperature_c": 13, "wind_speed": 20.7},
+              "referee_id": 9, "home_coach": {"name": "Coach A", "tactical_profile": "attacking", "preferred_formation": "4-2-3-1"}, "away_coach": {"name": "Coach B", "tactical_profile": "balanced"}}
+
+
 class Served:
     def __init__(self, event=None, poly=POLY, fail=None):
         self.event, self.poly, self.fail, self.calls = event, poly, fail or {}, []
@@ -32,6 +51,14 @@ class Served:
             return httpx.Response(200, json={"total_matches": 3, "home_wins": 1, "draws": 1, "away_wins": 1, "avg_total_goals": 2.5, "recent_matches": []})
         if path.endswith("/form"):
             return httpx.Response(200, json={"overall": {"matches": 5, "won": 3, "drawn": 1, "lost": 1, "goals_for": 8, "goals_against": 4, "form": "WWDLW", "points_per_match": 2.0}})
+        if path.endswith("/standings"):
+            return httpx.Response(200, json=STANDINGS)
+        if path.endswith("/fixtures"):
+            return httpx.Response(200, json={"count": 1, "results": FIX_HOME if "teams/11/" in path else FIX_AWAY})
+        if path.startswith("referees/"):
+            return httpx.Response(200, json={"id": 9, "name": "Ref Eree", "matches": 110, "avg_yellow_per_match": 4.42, "avg_red_per_match": 0.19, "avg_goals_per_match": 2.65, "avg_fouls_per_match": 22.9})
+        if path.startswith("leagues/40"):
+            return httpx.Response(200, json={"id": 40, "name": "League Cup"})
         if path.startswith("events/") and self.event is not None:
             return httpx.Response(200, json=self.event)
         return httpx.Response(404, json={"error": True, "status": 404, "detail": "Not found."})
@@ -146,14 +173,38 @@ async def test_schedule_event_gone(setup):
 
 
 @pytest.mark.asyncio
-async def test_context_reads_h2h_and_both_forms(setup):
-    served = Served()
+async def test_context_reads_h2h_forms_and_the_situation(setup):
+    served = Served(event=EVENT_FULL)
+    client, db = setup(served)
+    db.link["start_time"] = KO_SIT
+    bsd_extra._standings_cache.clear(); bsd_extra._league_names.clear()
+    out = await bsd_extra.fetch_context(1)
+    assert out["h2h"] and out["form_home"] and out["form_away"] and out["situation"]
+    assert served.calls[:3] == ["events/5/h2h", "teams/11/form", "teams/12/form"]
+    assert "leagues/1/standings" in served.calls and served.calls.count("referees/9") == 1 and "leagues/40" in served.calls
+    stored = writes(db, "insert into bsd_context")
+    assert json.loads(stored[0][1])["meetings"] == 3 and json.loads(stored[0][2])["form"] == "WWDLW"
+    sit = json.loads(stored[1][1])
+    assert sit["round"] == "Round 16" and sit["weather"]["description"] == "rain" and sit["travel_km"] == 283 and sit["derby"] is False
+    assert sit["table"]["home"]["position"] == 4 and sit["table"]["home"]["zone"] == "Champions League" and sit["table"]["away"]["zone"] is None
+    h = sit["schedule"]["home"]
+    assert [x["opponent"] for x in h["last"]] == ["Leeds", "Cup Rivals"] and h["last"][1]["result"] == "W 4-2" and h["last"][1]["competition"] == "League Cup"
+    assert h["last"][1]["round"] == "Quarterfinals" and h["last"][1]["days"] == -3.0 and h["last"][0]["competition"] == "league"
+    assert [x["opponent"] for x in h["next"]] == ["Hull"] and h["next"][0]["days"] == 7.0 and h["next"][0]["home"] is False      # the match itself is not listed
+    assert sit["schedule"]["away"]["last"][0]["result"] == "L 1-2" and sit["schedule"]["away"]["last"][0]["home"] is False
+    assert sit["referee"]["name"] == "Ref Eree" and sit["coaches"]["home"]["style"] == "attacking"
+    # the league table is shared: a second match of the league does not ask again
+    served.calls.clear()
+    await bsd_extra.fetch_situation(1)
+    assert "leagues/1/standings" not in served.calls
+
+
+@pytest.mark.asyncio
+async def test_missing_situation_pieces_do_not_break_the_context(setup):
+    served = Served(event=None, fail={"standings": (500, {"detail": "boom"}), "/fixtures": (500, {"detail": "boom"})})
     client, db = setup(served)
     out = await bsd_extra.fetch_context(1)
-    assert out == {"requests_used": 3, "h2h": True, "form_home": True, "form_away": True}
-    assert served.calls == ["events/5/h2h", "teams/11/form", "teams/12/form"]
-    stored = writes(db, "insert into bsd_context")[0]
-    assert json.loads(stored[1])["meetings"] == 3 and json.loads(stored[2])["form"] == "WWDLW"
+    assert out["h2h"] is True                                    # the rest of the context is still stored
 
 
 @pytest.mark.asyncio

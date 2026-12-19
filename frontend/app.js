@@ -971,29 +971,80 @@ function renderAnswer(text, sources) {
   return out.join("");
 }
 
+function sourceItem(s) {
+  return `<li>[${s.n}] <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title)}</a> <span class="dim">${s.published ? escapeHtml(String(s.published).slice(0, 10)) : "date unknown"}${s.read_in_full ? " · read in full" : ""}</span></li>`;
+}
+
 function renderBriefAnswer(b) {
   const el = document.getElementById("brief-answer");
   if (!b) {
     el.innerHTML = "";
     return;
   }
-  const src = (b.sources || [])
-    .filter((s) => /^https?:\/\//.test(s.url))
-    .map((s) => `<li>[${s.n}] <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title)}</a> <span class="dim">${s.published ? escapeHtml(String(s.published).slice(0, 10)) : "date unknown"}</span></li>`)
-    .join("");
-  el.innerHTML = `<div class="brief-card"><div class="small dim">AI answer from ${escapeHtml(b.model || "the model")}, ${fmtShort(b.created_at)}. It read only this tool's data and the search results below; verify before relying on it.</div>
+  const all = (b.sources || []).filter((s) => /^https?:\/\//.test(s.url));
+  const cited = all.filter((s) => s.cited);
+  const other = all.filter((s) => !s.cited);
+  const stats = b.searches_used != null ? ` Used ${b.searches_used} search credits, read ${b.pages_read || 0} articles in full${b.followups && b.followups.length ? `, followed up on: ${b.followups.map(escapeHtml).join("; ")}` : ""}.` : "";
+  el.innerHTML = `<div class="brief-card"><div class="small dim">AI answer from ${escapeHtml(b.model || "the model")}, ${fmtShort(b.created_at)}.${stats} It used only this tool's data and the sources below; verify before relying on it.</div>
     <div class="brief-text">${renderAnswer(b.answer, b.sources)}</div>
-    ${src ? `<details open><summary class="small">Sources (${(b.sources || []).length})</summary><ol class="brief-sources">${src}</ol></details>` : ""}</div>`;
+    ${cited.length ? `<details open><summary class="small">Sources cited (${cited.length})</summary><ol class="brief-sources">${cited.map(sourceItem).join("")}</ol></details>` : ""}
+    ${other.length ? `<details><summary class="small">Also searched, not cited (${other.length})</summary><ol class="brief-sources">${other.map(sourceItem).join("")}</ol></details>` : ""}
+    ${b.notes ? `<details><summary class="small">What the model took from the articles (its notes)</summary><div class="brief-text">${renderAnswer(b.notes, b.sources)}</div></details>` : ""}</div>`;
+}
+
+let briefPoll = null;
+
+function stopBriefPoll() {
+  if (briefPoll) clearInterval(briefPoll);
+  briefPoll = null;
+}
+
+// The run is a background job on the server; this follows it. Safe to call again (for example when the match is reopened mid-run).
+function followAsk(matchupId) {
+  const askBtn = document.getElementById("brief-ask");
+  const status = document.getElementById("brief-status");
+  stopBriefPoll();
+  askBtn.disabled = true;
+  const started = Date.now();
+  const tick = async () => {
+    if (currentDrilldownId !== matchupId) {
+      stopBriefPoll();
+      return;
+    }
+    let st;
+    try {
+      st = await api(`/brief/ask/status?matchup_id=${matchupId}`);
+    } catch (err) {
+      return;
+    }
+    if (st.state === "running") {
+      status.textContent = `${st.step}${st.detail ? " (" + st.detail + ")" : ""}… ${Math.round((Date.now() - started) / 1000)} s`;
+      return;
+    }
+    stopBriefPoll();
+    await loadBriefStatus();
+    askBtn.disabled = !(briefStatus && briefStatus.ai_ready);
+    if (st.state === "done") {
+      renderBriefAnswer(st.result);
+      status.textContent = (st.result.stored === false ? "Done (the answer could not be saved, so it will not be here next time)." : "Done.") + ((st.result.warnings || []).length ? ` Note: ${st.result.warnings.join("; ")}.` : "");
+    } else if (st.state === "error") {
+      status.textContent = `Could not finish: ${st.error}`;
+    }
+    if (briefStatus && briefStatus.ai_ready && st.state !== "error") status.textContent += ` Search credits left this month: ${briefStatus.tavily.remaining} · AI requests left today: ${briefStatus.groq.remaining}`;
+  };
+  briefPoll = setInterval(tick, 2000);
+  tick();
 }
 
 async function renderBriefPanel(matchupId) {
+  stopBriefPoll();
   const copyBtn = document.getElementById("brief-copy");
   const askBtn = document.getElementById("brief-ask");
   const status = document.getElementById("brief-status");
   document.getElementById("brief-answer").innerHTML = "";
   const ready = briefStatus && briefStatus.ai_ready;
   askBtn.disabled = !ready;
-  askBtn.title = ready ? "" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
+  askBtn.title = ready ? "A research run: about 10 search credits, 2 AI requests, 1-2 minutes" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
   const left = briefStatus && ready ? `Search credits left this month: ${briefStatus.tavily.remaining} · AI requests left today: ${briefStatus.groq.remaining}` : briefStatus ? "Ask AI is off: TAVILY_API_KEY and GROQ_API_KEY are not both set on the server." : "";
   status.textContent = left;
   copyBtn.onclick = async () => {
@@ -1009,19 +1060,21 @@ async function renderBriefPanel(matchupId) {
   };
   askBtn.onclick = async () => {
     askBtn.disabled = true;
-    status.textContent = "Searching the web and asking the model… this can take up to a minute.";
+    status.textContent = "Starting…";
     try {
-      const out = await bsdCall("/brief/ask", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
-      if (currentDrilldownId !== matchupId) return;
-      renderBriefAnswer(out);
-      await loadBriefStatus();
-      status.textContent = `Used ${out.searches_used} search credit${out.searches_used === 1 ? "" : "s"} and 1 AI request.` + (out.search_errors && out.search_errors.length ? ` ${out.search_errors.length} search(es) failed.` : "");
+      await bsdCall("/brief/ask", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      followAsk(matchupId);
     } catch (err) {
-      status.textContent = `Could not ask the AI: ${err.message}`;
+      status.textContent = `Could not start: ${err.message}`;
+      askBtn.disabled = !(briefStatus && briefStatus.ai_ready);
     }
-    askBtn.disabled = !(briefStatus && briefStatus.ai_ready);
   };
   try {
+    const st = await api(`/brief/ask/status?matchup_id=${matchupId}`);
+    if (currentDrilldownId === matchupId && st.state === "running") {
+      followAsk(matchupId);
+      return;
+    }
     const last = await api(`/brief/latest?matchup_id=${matchupId}`);
     if (currentDrilldownId === matchupId && last && last.brief) renderBriefAnswer(last.brief);
   } catch (err) {

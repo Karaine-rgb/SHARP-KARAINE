@@ -85,6 +85,51 @@ def _form_line(name: str, f: dict | None) -> str | None:
             f"{f['points_per_match']} points a match)")
 
 
+def _fixture_text(f: dict) -> str:
+    where = "H" if f["home"] else "A"
+    comp = "" if f["competition"] == "league" else f" [{f['competition']}{', ' + f['round'] if f.get('round') else ''}]"
+    res = f" {f['result']}" if f.get("result") else ""
+    return f"{f['date']} {f['opponent']} ({where}){res}{comp}"
+
+
+def _situation_lines(sit: dict | None, home: str, away: str) -> list[str]:
+    """Stakes, schedule and conditions from BSD's situation data (all parts optional)."""
+    if not sit:
+        return []
+    L = []
+    bits = [sit.get("round"), "local derby" if sit.get("derby") else None, "neutral ground" if sit.get("neutral") else None,
+            f"away side travels {sit['travel_km']:.0f} km" if sit.get("travel_km") else None]
+    w = sit.get("weather")
+    if w and w.get("description"):
+        bits.append(f"forecast: {w['description']}" + (f", {w['temperature_c']:.0f} C" if w.get("temperature_c") is not None else "") + (f", wind {w['wind']}" if w.get("wind") is not None else ""))
+    if sit.get("pitch"):
+        bits.append(f"pitch: {sit['pitch']}")
+    bits = [b for b in bits if b]
+    if bits:
+        L.append("SITUATION: " + " | ".join(bits))
+    co = sit.get("coaches") or {}
+    if co:
+        L.append("COACHES: " + "; ".join(f"{nm}: {c['name']}" + (f" ({c['style']}" + (f", usually {c['formation']}" if c.get("formation") else "") + ")" if c.get("style") else "")
+                                         for nm, c in ((home, co.get("home")), (away, co.get("away"))) if c))
+    t = sit.get("table")
+    if t:
+        for nm, r in ((home, t.get("home")), (away, t.get("away"))):
+            if r and r.get("position"):
+                L.append(f"TABLE {nm}: position {r['position']}, {r['points']} pts from {r['played']}, goal difference {r['gd']:+d}, last five {r.get('form') or '-'}"
+                         + (f", in the {r['zone']} places" if r.get("zone") else ""))
+    sch = sit.get("schedule") or {}
+    for nm, key in ((home, "home"), (away, "away")):
+        sc = sch.get(key) or {}
+        if sc.get("last") or sc.get("next"):
+            rest = f" (rest before this match: {-sc['last'][-1]['days']:.1f} days)" if sc.get("last") else ""
+            L.append(f"SCHEDULE {nm}{rest}: last: " + ("; ".join(_fixture_text(f) for f in sc.get("last", [])) or "-") + " | next: " + ("; ".join(f"{_fixture_text(f)} in {f['days']:.0f} d" for f in sc.get("next", [])) or "-"))
+    r = sit.get("referee")
+    if r:
+        L.append(f"REFEREE: {r['name']}" + (f" ({r['matches']} matches" + (f", {r['yellow']:.1f} yellow and {r['red']:.2f} red cards a match" if r.get("yellow") is not None and r.get("red") is not None else "")
+                                           + (f", {r['goals']:.1f} goals a match" if r.get("goals") else "") + ")" if r.get("matches") else ""))
+    return L
+
+
 def render_facts(pack: dict) -> str:
     m, L = pack["match"], []
     home, away = m["home"], m["away"]
@@ -137,6 +182,7 @@ def render_facts(pack: dict) -> str:
             for line in (_form_line(home, ctx.get("form_home")), _form_line(away, ctx.get("form_away"))):
                 if line:
                     L.append("FORM " + line)
+            L.extend(_situation_lines(ctx.get("situation"), home, away))
             h = ctx.get("h2h")
             if h:
                 L.append(f"HEAD TO HEAD: {h['meetings']} meetings; {home} won {h['home_wins']}, drawn {h['draws']}, {away} won {h['away_wins']}"
@@ -186,42 +232,155 @@ def round_prompt(blocks: list[str], label: str | None) -> str:
 
 
 # ------------------------------------------------------------------------------------------ Ask AI
-def search_queries(pack: dict) -> list[dict]:
+# A short research run instead of one pass over snippets:
+#   1. search (4 open queries + 1 limited to preferred football sites)        5 search credits
+#   2. read the most useful pages in full (the passages that answer the question)   about 2 credits
+#   3. a first model call takes notes from the pages and says what to look up next
+#   4. up to 3 follow-up searches on what the notes found (named players, a manager's comments, ...)   up to 3 credits
+#   5. a second model call writes the brief from the tool's data, the notes and the follow-up results
+# Two model calls and up to ~10 search credits; Groq's per-minute token limit makes the second call wait, so a run takes 1-2 minutes.
+MAX_DOCS = 14
+MAX_READ = 6
+FOLLOWUPS = 3
+READER_CHARS = 13000
+SYNTH_CHARS = 13000
+UNREADABLE = ("youtube.com", "youtu.be", "/video/", "/videos/", "/watch", "facebook.com", "instagram.com", "tiktok.com")
+
+
+def preferred_domains() -> list[str]:
+    return [d.strip().lower() for d in settings.ai_preferred_domains.split(",") if d.strip()]
+
+
+def search_plan(pack: dict) -> list[dict]:
     m = pack["match"]
     h, a, lg = m["home"], m["away"], (m["league"] or "").split(" - ")[-1]
     return [
         {"q": f"{h} vs {a} preview predicted lineup injuries {lg}".strip(), "topic": "news", "time_range": "week"},
-        {"q": f"{h} team news injuries suspensions", "topic": "news", "time_range": "week"},
-        {"q": f"{a} team news injuries suspensions", "topic": "news", "time_range": "week"},
+        {"q": f"{h} team news injuries suspensions manager press conference", "topic": "news", "time_range": "week"},
+        {"q": f"{a} team news injuries suspensions manager press conference", "topic": "news", "time_range": "week"},
         {"q": f"{h} vs {a} stakes standings rotation fixture congestion form", "topic": "news", "time_range": "month"},
+        {"q": f"{h} {a} team news predicted lineups injuries", "topic": "news", "time_range": "week", "preferred": True},
     ]
 
 
-SYSTEM = ("You are a careful football analyst helping someone understand a match before betting. You receive FACTS from their tracking tool and numbered WEB RESULTS "
-          "with publication dates. Explain what makes this match hard (or easier) to bet on: what the price reflects (strength, home advantage, venue form), recent form, "
-          "injuries and likely lineup, stakes / rotation / motivation, venue and weather, where sources disagree, and what is uncertain.\n"
-          "Rules: use ONLY the FACTS and WEB RESULTS. Cite every web claim as [n] with the result's number. If a topic is not covered, write 'not found'. "
-          "Say so when a web item is older than a week. Never invent statistics, quotes or lineups. Give no pick, no tip and no confidence level. "
-          "Note: in the tool owner's own small test (58 matches), Pinnacle's price followed team strength plus home advantage and recent form added nothing detectable, "
-          "so do not claim the price 'reflects form' unless a source or the facts show it. "
-          "Keep it under 300 words, with short headings and bullets.")
+def _domain(url: str) -> str:
+    return url.split("/")[2].lower().removeprefix("www.") if "//" in url else url.lower()
+
+
+def rank_for_reading(docs: list[dict], pack: dict, preferred: list[str], k: int = MAX_READ) -> list[dict]:
+    """Which pages are worth reading in full: preferred football sites, both teams named, recent, not video; at most 2 a site."""
+    m = pack["match"]
+    hw, aw = _team_words(m["home"]), _team_words(m["away"])
+    scored = []
+    for d in docs:
+        u = d["url"].lower()
+        if any(x in u for x in UNREADABLE):
+            continue
+        text = f"{d['title']} {d['content']}".lower()
+        score = (2 if any(_domain(u).endswith(p) for p in preferred) else 0) + (2 if any(w in text for w in hw) and any(w in text for w in aw) else 1)
+        score += 1 if d.get("published") else 0
+        scored.append((score, d.get("published") or "", d))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    out, per_site = [], {}
+    for _, _, d in scored:
+        site = _domain(d["url"])
+        if per_site.get(site, 0) >= 2:
+            continue
+        per_site[site] = per_site.get(site, 0) + 1
+        out.append(d)
+        if len(out) >= k:
+            break
+    return out
+
+
+READER_SYSTEM = ("You read football news excerpts for someone assessing an upcoming match. Extract only concrete, checkable facts about THIS match and the two teams, "
+                 "as short bullets citing the document number like [3]. START EVERY BULLET WITH THE TEAM IT CONCERNS in brackets - [Liverpool], [Tottenham], [Both] or [Match] - "
+                 "and decide it from the text (a player who has moved clubs belongs to his current club; say 'ex-Liverpool' if the article stresses it). "
+                 "If a document gives a predicted or confirmed XI, copy ALL eleven names in position order with the formation, the date and whether it is predicted or confirmed. Cover: confirmed and doubtful absentees with names, reason and return date; suspensions; "
+                 "predicted or confirmed lineups and formation; manager comments; league position, points, stakes (title, Europe, relegation, cup); rotation hints; "
+                 "fixture congestion and travel; weather, pitch, referee; anything that contradicts something else. Quote names and numbers exactly. "
+                 "Ignore items about other matches. An article about an EARLIER game (a different opponent) says nothing about availability for this one unless it states "
+                 "that the player is still out or doubtful - if you use such an article, say it is about an earlier game. Note the document's date when it matters.\n"
+                 "The tool already holds the league table, form, rest days, weather, referee, market prices and a squad injury list, so do not search for those. "
+                 "Propose up to 3 follow-up web searches that would settle the biggest gap or check the most important player or news you found, using the names you found.\n"
+                 "Each follow-up must be a plain search query of 3-10 words with no explanation and no quotation marks.\n"
+                 "Keep the notes to at most 25 bullets.\n"
+                 "Reply in exactly this form, FOLLOWUPS first:\nFOLLOWUPS:\n- search query\n- search query\nNOTES:\n- ...\n- ...")
+
+SYNTH_SYSTEM = ("You are a careful football analyst helping someone understand a match before betting. You receive FACTS from their tracking tool (they can already see "
+                "these on screen), NOTES taken from articles, and SOURCES with dates. Write the brief they would otherwise have to research themselves.\n"
+                "Do NOT repeat the FACTS table; mention a fact only to contrast it with the web or to explain something. Put the NEW information first: "
+                "who is actually out or doubtful (names), the likely XI, what the managers said, what each side plays for (table, stakes), rotation and fixture congestion, "
+                "weather / pitch / referee, and anything that the tool's data does not capture.\n"
+                "Structure: **Team news** (each side); **Likely XI and tactics**; **Stakes and schedule**; **Conditions** (weather, pitch, referee, travel); "
+                "**What the price may be missing or already include**; **Red flags / what makes it hard**; **Still unknown**.\n"
+                "Rules: use ONLY the FACTS, NOTES and SOURCES. Cite every web claim as [n]. If something is not covered write 'not found'. Flag items older than a week. "
+                "Each note starts with the team it concerns: keep every fact under that team and never move a player to the other side. "
+                "For the likely XI copy a full XI from the notes if they have one (say predicted or confirmed and the date); never write placeholders like [-]: if the notes have no XI, write 'not found'. "
+                "Never invent names, quotes, statistics or lineups. Do not add tactical or stakes commentary (pressing, width, 'a win would move them to...') that no source or fact "
+                "states; if you infer something, label it (inference) and keep inferences few. Do not judge whether the price is right or wrong. "
+                "No pick, no tip, no confidence level. In the tool owner's own small test (58 matches) Pinnacle's price followed "
+                "team strength plus home advantage and recent form added nothing detectable, so do not claim the price 'reflects form' without evidence. "
+                "Be specific and complete: about 450 words.")
+
+
+def parse_reader(text: str) -> tuple[str, list[str]]:
+    """The reader model's NOTES and FOLLOWUPS, in either order (tolerant: a missing marker means none of that part)."""
+    fm = re.search(r"FOLLOW-?UPS?\s*:?", text, flags=re.I)
+    nm = re.search(r"\bNOTES\s*:?", text, flags=re.I)
+    if fm and nm:
+        first, second = (fm, nm) if fm.start() < nm.start() else (nm, fm)
+        seg = {first: text[first.end():second.start()], second: text[second.end():]}
+        follow_text, notes = seg[fm], seg[nm]
+    elif fm:
+        follow_text, notes = text[fm.end():], text[:fm.start()]
+    elif nm:
+        follow_text, notes = "", text[nm.end():]
+    else:
+        follow_text, notes = "", text
+    queries = []
+    for line in follow_text.splitlines():
+        q = re.sub(r"^[\s\-*\d.)]+", "", line).strip()
+        quoted = re.match(r"^[\"“”'‘’](.+?)[\"“”'‘’]", q)            # “query” – why: keep just the query
+        q = quoted.group(1) if quoted else re.split(r"\s[–—-]\s", q)[0]
+        q = q.strip().strip("\"“”'‘’").strip()
+        if len(q) >= 8 and len(q.split()) <= 14 and q.lower() not in {x.lower() for x in queries}:
+            queries.append(q[:120])
+    return notes.strip(), queries[:FOLLOWUPS]
+
+
+def reader_message(pack: dict, docs: list[dict], max_chars: int) -> str:
+    m = pack["match"]
+    head = f"MATCH: {m['home']} (home) vs {m['away']} (away), {m['league'] or ''}, kickoff {m['kickoff'].strftime('%Y-%m-%d %H:%M')} UTC\n\nDOCUMENTS:\n"
+    budget = max_chars - len(head) - 200
+    parts, used = [], 0
+    for d in docs:                                   # full pages first (they come first in `docs`), then snippets
+        body = d.get("page") or d["content"]
+        cap = 2600 if d.get("page") else 450
+        chunk = f"[{d['n']}] {d['title']} ({d['published'] or 'date unknown'}) {_domain(d['url'])}\n{body[:cap]}\n"
+        if used + len(chunk) > budget:
+            chunk = chunk[: max(0, budget - used)]
+        if chunk:
+            parts.append(chunk)
+            used += len(chunk)
+        if used >= budget:
+            break
+    return head + "\n".join(parts)
+
+
+def synth_message(facts: str, notes: str, docs: list[dict], followup_docs: list[dict], max_chars: int) -> str:
+    sources = "\n".join(f"[{d['n']}] {d['title'][:110]} ({d['published'] or 'date unknown'}) {_domain(d['url'])}" for d in docs)
+    extra = "\n\n".join(f"[{d['n']}] {d['title'][:110]} ({d['published'] or 'date unknown'})\n{d['content'][:500]}" for d in followup_docs)
+    tail = f"\n\nSOURCES:\n{sources}\n\nQuestion: What makes this game hard to bet on, and what do I need to know that the tool does not show?"
+    body = f"FACTS:\n{facts}\n\nNOTES FROM ARTICLES:\n{notes or '(none)'}" + (f"\n\nFOLLOW-UP SEARCH RESULTS:\n{extra}" if extra else "")
+    room = max_chars - len(tail)
+    return body[:room] + tail
 
 
 def clean_answer(text: str) -> str:
     """Models sometimes write citations as 【5】 or 【FACTS】; show them as [5] / (facts) so the page can link them."""
     text = re.sub(r"【\s*(\d{1,2})[^】]*】", r"[\1]", text)
     return re.sub(r"【\s*FACTS?\s*】", "(facts)", text, flags=re.I)
-
-
-def build_messages(facts: str, results: list[dict], max_chars: int) -> tuple[str, str]:
-    """User message = facts + numbered results, shortened (snippets first) to fit the token allowance."""
-    snippet = 700
-    while True:
-        web = "\n\n".join(f"[{r['n']}] {r['title']} ({r['published'] or 'date unknown'}) {r['url']}\n{r['content'][:snippet]}" for r in results) or "(no web results were found)"
-        user = f"FACTS:\n{facts}\n\nWEB RESULTS:\n{web}\n\nQuestion: What makes this game hard to bet on?"
-        if len(user) <= max_chars or snippet <= 150:
-            return SYSTEM, user[:max_chars]
-        snippet -= 150
 
 
 def _team_words(name: str) -> list[str]:
@@ -236,11 +395,27 @@ def relevant(result: dict, pack: dict) -> bool:
     return any(w in text for team in (m["home"], m["away"]) for w in _team_words(team))
 
 
+async def _chat(system: str, user: str, *, max_tokens: int, temperature: float, reasoning: str) -> dict:
+    """One model call; if the model spends its whole allowance reasoning and returns nothing, try once more with light reasoning."""
+    try:
+        return await llm.client.chat(system, user, max_tokens=max_tokens, temperature=temperature, reasoning=reasoning)
+    except AiError as exc:
+        if "no text" in str(exc) and reasoning != "low":
+            logger.info("empty reply at reasoning=%s; retrying with low", reasoning)
+            return await llm.client.chat(system, user, max_tokens=max_tokens, temperature=temperature, reasoning="low")
+        raise
+
+
 _lock = asyncio.Lock()
+_job: dict = {"state": "idle"}
 
 
-async def ask(matchup_id: int) -> dict:
-    """Run the searches and the model for one match (spends Tavily credits and one Groq request). One at a time."""
+def _cited(text: str) -> set[int]:
+    return {int(n) for n in re.findall(r"\[(\d{1,2})\]", text)}
+
+
+async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dict:
+    """The research run described above. One at a time. Raises AiError with a message meant for the user."""
     if not web_search.client.configured:
         raise AiError("TAVILY_API_KEY is not set on the server")
     if not llm.client.configured:
@@ -248,53 +423,149 @@ async def ask(matchup_id: int) -> dict:
     if _lock.locked():
         raise AiError("an AI question is already running; wait for it to finish")
     async with _lock:
+        await web_search.ledger.check(10)            # refuse before spending anything if either allowance is short
+        await llm.ledger.check(2)
+        progress("Gathering this tool's data about the match")
+        try:                                         # weather, table, rest days: refresh if older than 3 hours (a few BSD requests)
+            ctx = await db.fetchrow("select situation from bsd_context where matchup_id = $1", matchup_id)
+            sit = json.loads(ctx["situation"]) if ctx and isinstance(ctx["situation"], str) else (ctx["situation"] if ctx else None)
+            fresh = sit and (datetime.now(timezone.utc) - datetime.fromisoformat(sit["fetched_at"])).total_seconds() < 3 * 3600
+            if not fresh:
+                await bsd_extra.fetch_situation(matchup_id)
+        except Exception as exc:                     # BSD off, not linked or a hiccup: the run goes on without it
+            logger.info("situation not refreshed for %s: %s", matchup_id, exc)
         pack = await build_pack(matchup_id)
         facts = render_facts(pack)
-        results, seen, errors, used = [], set(), [], 0
-        queries = search_queries(pack)
-        await web_search.ledger.check(len(queries))      # refuse before spending anything if either allowance is short
-        await llm.ledger.check(1)
-        for q in queries:
+        pref = preferred_domains()
+        plan = search_plan(pack)
+
+        docs: dict[str, dict] = {}
+        errors, warnings, credits = [], [], 0
+
+        def add(found: list[dict]) -> list[dict]:
+            new = []
+            for r in found:
+                if r["url"] in docs or len(docs) >= MAX_DOCS or not relevant(r, pack):
+                    continue
+                docs[r["url"]] = {**r, "n": len(docs) + 1, "page": None}
+                new.append(docs[r["url"]])
+            return new
+
+        progress(f"Searching the web ({len(plan)} searches)")
+        for q in plan:
             try:
-                found = await web_search.client.search(q["q"], topic=q["topic"], time_range=q["time_range"], max_results=4)
+                found = await web_search.client.search(q["q"], topic=q["topic"], time_range=q["time_range"], max_results=4,
+                                                       include_domains=pref if q.get("preferred") else None)
             except AiError as exc:
                 errors.append(str(exc))
-                if "rejected the key" in str(exc) or "cap" in str(exc) or "limit" in str(exc):
+                if any(w in str(exc) for w in ("rejected the key", "cap of", "limit is reached")):
                     break
                 continue
-            used += 1
-            for r in found:
-                if r["url"] in seen or len(results) >= 10 or not relevant(r, pack):
-                    continue
-                seen.add(r["url"])
-                results.append({**r, "n": len(results) + 1})
-        if not results:
+            credits += 1
+            add(found)
+        if not docs:
             raise AiError("no web results could be fetched" + (f" ({errors[0]})" if errors else "") + "; nothing was sent to the AI")
-        system, user = build_messages(facts, results, settings.ai_max_prompt_chars)
-        out = await llm.client.chat(system, user)
-        out["text"] = clean_answer(out["text"])
-        sources = [{k: r[k] for k in ("n", "title", "url", "published")} for r in results]
+
+        chosen = rank_for_reading(list(docs.values()), pack, pref)
+        read = 0
+        if chosen:
+            progress(f"Reading the {len(chosen)} most useful articles in full")
+            try:
+                pages = await web_search.client.extract([d["url"] for d in chosen], f"{pack['match']['home']} {pack['match']['away']} injuries suspensions predicted lineup press conference stakes")
+                credits += -(-len(chosen) // 5)
+                for pg in pages:
+                    if pg["url"] in docs:
+                        docs[pg["url"]]["page"] = pg["content"]
+                        read += 1
+            except AiError as exc:
+                errors.append(str(exc))
+        ordered = sorted(docs.values(), key=lambda d: (d["page"] is None, d["n"]))      # full pages first
+
+        def waiting(sec):
+            progress(step_name[0], f"waiting {sec:.0f} s for the model's per-minute limit")
+        step_name = ["Taking notes from the articles"]
+        llm.client.on_wait = waiting
+        try:
+            progress(step_name[0])
+            rd = await _chat(READER_SYSTEM, reader_message(pack, ordered, READER_CHARS), max_tokens=1700, temperature=0.2, reasoning="low")
+            notes, followups = parse_reader(clean_answer(rd["text"]))
+            if rd.get("truncated"):
+                warnings.append("the model's notes were cut off at its length limit; some details from the articles may be missing")
+            follow_docs: list[dict] = []
+            if followups:
+                progress(f"Following up: {len(followups)} more search{'es' if len(followups) > 1 else ''}")
+                for fq in followups:
+                    try:
+                        found = await web_search.client.search(fq, topic="news", time_range="week", max_results=3)
+                    except AiError as exc:
+                        errors.append(str(exc))
+                        break
+                    credits += 1
+                    follow_docs += add(found)
+            step_name[0] = "Writing the brief"
+            progress(step_name[0])
+            out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=2200, temperature=0.2, reasoning=settings.groq_reasoning)
+        finally:
+            llm.client.on_wait = None
+        answer = clean_answer(out["text"])
+        cited = _cited(answer)
+        sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
+                   for d in docs.values()]
+        usage = {"reader": rd.get("usage"), "writer": out.get("usage")}
         created = None
         try:
             row = await db.fetchrow(
-                """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage) values ($1,$2,$3,$4,$5,$6) returning created_at""",
-                matchup_id, out["model"], out["text"], json.dumps(sources), json.dumps([q["q"] for q in queries]), json.dumps(out["usage"]))
+                """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage, notes) values ($1,$2,$3,$4,$5,$6,$7) returning created_at""",
+                matchup_id, out["model"], answer, json.dumps(sources), json.dumps([q["q"] for q in plan] + followups), json.dumps(usage), notes)
             created = row["created_at"].isoformat() if row else None
         except Exception:                # the answer cost credits: show it even if it could not be stored
             logger.exception("could not store the AI answer for %s", matchup_id)
-        return {"answer": out["text"], "sources": sources, "model": out["model"], "searches_used": used, "search_errors": errors,
-                "usage": out["usage"], "created_at": created or datetime.now(timezone.utc).isoformat(), "stored": created is not None}
+        return {"answer": answer, "notes": notes, "sources": sources, "model": out["model"], "searches_used": credits, "pages_read": read, "followups": followups,
+                "search_errors": errors, "warnings": warnings + (["the answer was cut off at the model's length limit"] if out.get("truncated") else []), "usage": usage, "created_at": created or datetime.now(timezone.utc).isoformat(), "stored": created is not None}
+
+
+# ---- background job: the run takes 1-2 minutes (the model's per-minute token limit makes the second call wait), so the page starts it and polls.
+def start_ask(matchup_id: int) -> dict:
+    if _job.get("state") == "running":
+        raise AiError("an AI question is already running; wait for it to finish")
+    if not web_search.client.configured or not llm.client.configured:
+        raise AiError("TAVILY_API_KEY and GROQ_API_KEY must both be set on the server")
+    _job.clear()
+    _job.update(state="running", matchup_id=matchup_id, step="Starting", detail="", started_at=datetime.now(timezone.utc).isoformat())
+
+    def progress(step, detail=""):
+        _job["step"], _job["detail"] = step, detail
+
+    async def runner():
+        try:
+            _job["result"] = await run_ask(matchup_id, progress)
+            _job["state"] = "done"
+        except AiError as exc:
+            _job.update(state="error", error=str(exc))
+        except LookupError as exc:
+            _job.update(state="error", error=str(exc))
+        except Exception:
+            logger.exception("Ask AI failed unexpectedly")
+            _job.update(state="error", error="unexpected error; see the server log")
+    _job["task"] = asyncio.get_running_loop().create_task(runner())
+    return {"state": "running"}
+
+
+def job_status(matchup_id: int) -> dict:
+    if _job.get("matchup_id") != matchup_id or _job.get("state") in (None, "idle"):
+        return {"state": "idle"}
+    return {k: v for k, v in _job.items() if k != "task"}
 
 
 async def latest(matchup_id: int) -> dict | None:
-    r = await db.fetchrow("select created_at, model, answer, sources, usage from ai_briefs where matchup_id = $1 order by created_at desc limit 1", matchup_id)
+    r = await db.fetchrow("select created_at, model, answer, sources, usage, notes from ai_briefs where matchup_id = $1 order by created_at desc limit 1", matchup_id)
     if r is None:
         return None
     sources = json.loads(r["sources"]) if isinstance(r["sources"], str) else r["sources"]
-    return {"answer": r["answer"], "sources": sources or [], "model": r["model"], "created_at": r["created_at"].isoformat()}
+    return {"answer": r["answer"], "sources": sources or [], "model": r["model"], "created_at": r["created_at"].isoformat(), "notes": r["notes"]}
 
 
 async def status() -> dict:
     return {"tavily": {"configured": web_search.client.configured, **await web_search.ledger.snapshot()},
-            "groq": {"configured": llm.client.configured, "model": settings.groq_model, **await llm.ledger.snapshot()},
+            "groq": {"configured": llm.client.configured, "model": settings.groq_model, **await llm.ledger.snapshot(), "tokens": await llm.token_ledger.snapshot()},
             "ai_ready": web_search.client.configured and llm.client.configured}

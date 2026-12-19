@@ -76,7 +76,15 @@ class Settings:
     groq_base_url: str = _env("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     groq_model: str = _env("GROQ_MODEL", "openai/gpt-oss-120b")
     groq_daily_cap: int = int(_env("GROQ_DAILY_CAP", "80"))
+    groq_reasoning: str = _env("GROQ_REASONING", "medium")      # low | medium | high for the gpt-oss models (more reasoning = fewer mix-ups, more tokens)
     ai_max_prompt_chars: int = int(_env("AI_MAX_PROMPT_CHARS", "16000"))
+    # Groq free limits for the default model: 8K tokens a minute, 200K a day. The pipeline paces itself under these.
+    groq_tpm: int = int(_env("GROQ_TPM", "7000"))
+    groq_daily_tokens: int = int(_env("GROQ_DAILY_TOKENS", "170000"))
+    # Sites tried first (as one extra search, and to rank which pages are read in full). Not a filter: a search limited to
+    # a list of sites returned few results in a live test and would miss most leagues. Comma-separated domains.
+    ai_preferred_domains: str = _env("AI_PREFERRED_DOMAINS", "sportsmole.co.uk,bbc.co.uk,bbc.com,skysports.com,theguardian.com,premierleague.com,premierinjuries.com,"
+                                     "transfermarkt.com,fotmob.com,whoscored.com,espn.com,goal.com,football.london,rotowire.com,sofascore.com,fbref.com,uefa.com")
 
     port: int = int(_env("PORT", "8000"))
 

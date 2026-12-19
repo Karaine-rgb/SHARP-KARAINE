@@ -263,12 +263,14 @@
       <p class="dim small">
         Collects what this tool knows about the match (Pinnacle's price and its moves, the other market views, team news, form) into one prompt.
         <strong>Copy Gemini prompt</strong> puts it on your clipboard to paste into Gemini or any chat that can search the web: nothing is sent from the server.
-        <strong>Ask AI</strong> runs a few web searches (Tavily) and asks a free-tier model (Groq) to answer using only the data and the numbered, dated search results,
-        and lists its sources. It explains the situation and the uncertainty; it makes no pick, and nothing here has been shown to predict results. Check the sources before relying on a claim.
+        <strong>Ask AI</strong> does a short research run: web searches (Tavily, with one limited to football news sites), reads the most useful articles in full,
+        takes notes, follows up on what it found (named players, managers' comments), then asks a free-tier model (Groq) to write the brief from this tool's data and
+        those numbered, dated sources. It takes 1-2 minutes (the model's per-minute limit) and uses about 10 search credits and 2 AI requests. It explains the situation
+        and the uncertainty; it makes no pick, and nothing here has been shown to predict results. A small model can still misread or mis-cite, so check the sources.
       </p>
       <div class="odds-head">
         <button id="brief-copy" class="btn btn-ghost btn-sm">Copy Gemini prompt</button>
-        <button id="brief-ask" class="btn btn-ghost btn-sm">Ask AI</button>
+        <button id="brief-ask" class="btn btn-ghost btn-sm" title="A research run: about 10 search credits, 2 AI requests, 1-2 minutes">Ask AI (research run)</button>
         <span id="brief-status" class="small dim"></span>
       </div>
       <div id="brief-answer"></div>

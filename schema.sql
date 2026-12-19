@@ -297,3 +297,6 @@ create table if not exists ai_briefs (
     usage      jsonb
 );
 create index if not exists idx_ai_briefs_match on ai_briefs (matchup_id, created_at);
+
+alter table bsd_context add column if not exists situation jsonb;
+alter table ai_briefs add column if not exists notes text;

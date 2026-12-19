@@ -237,6 +237,8 @@ BSD_DDL = [
         note     text
     )
     """,
+    "alter table bsd_context add column if not exists situation jsonb",
+    "alter table ai_briefs add column if not exists notes text",
     "create index if not exists idx_ai_usage on ai_usage_log (provider, used_at)",
     """
     create table if not exists ai_briefs (

@@ -148,3 +148,77 @@ def score_sources(matches: list[dict]) -> dict:
         out["sources"].append({"name": n, "favourite_right": hits, "favourite_rate": hits / k if k else None,
                                "brier": br / k if k else None, "logloss": ll / k if k else None})
     return out
+
+
+# --------------------------------------------------------------------------------------------- situation
+def _flatten_standings(data: dict) -> tuple[list[dict], list[dict]]:
+    rows = (data or {}).get("standings") or []
+    flat = []
+    for r in rows:
+        if isinstance(r, list):
+            flat.extend(x for x in r if isinstance(x, dict))
+        elif isinstance(r, dict) and "team_id" in r:
+            flat.append(r)
+        elif isinstance(r, dict):          # grouped: {"group": ..., "rows"/"standings": [...]}
+            for v in r.values():
+                if isinstance(v, list):
+                    flat.extend(x for x in v if isinstance(x, dict) and "team_id" in x)
+    return flat, (data or {}).get("zones") or []
+
+
+def _table_row(rows: list[dict], team_id) -> dict | None:
+    r = next((x for x in rows if x.get("team_id") == team_id), None)
+    if r is None:
+        return None
+    return {"position": r.get("position"), "played": r.get("played"), "points": r.get("pts"), "gd": r.get("gd"), "form": r.get("form"),
+            "zone": (r.get("zone") or {}).get("label") if isinstance(r.get("zone"), dict) else None, "xgf": r.get("xgf"), "xga": r.get("xga")}
+
+
+def _team_schedule(fixtures: list[dict], team_id, kickoff: datetime, main_league: int | None, names: dict) -> dict:
+    last, nxt = [], []
+    for f in sorted(fixtures, key=lambda x: x.get("event_date") or ""):
+        d = _dt(f.get("event_date"))
+        if d is None or abs((d - kickoff).total_seconds()) < 3600:      # the match itself
+            continue
+        home = f.get("home_team_id") == team_id
+        if f.get("home_team_id") != team_id and f.get("away_team_id") != team_id:
+            continue
+        opp = f.get("away_team") if home else f.get("home_team")
+        lid = f.get("league_id")
+        comp = "league" if lid == main_league else (names.get(lid) or f"another competition ({lid})")
+        item = {"date": d.date().isoformat(), "opponent": opp, "home": home, "competition": comp, "round": f.get("round_name") or None, "days": round((d - kickoff).total_seconds() / 86400.0, 1)}
+        status = str(f.get("status") or "").lower()
+        if d < kickoff and status in ("finished", "ft", "aet", "penalties"):
+            hs, as_ = f.get("home_score"), f.get("away_score")
+            if hs is not None and as_ is not None:
+                mine, theirs = (hs, as_) if home else (as_, hs)
+                item["result"] = f"{'W' if mine > theirs else 'D' if mine == theirs else 'L'} {mine}-{theirs}"          # this team's goals first
+            last.append(item)
+        elif d > kickoff:
+            nxt.append(item)
+    return {"last": last[-4:], "next": nxt[:3]}
+
+
+def parse_situation(event: dict, standings: dict | None, fx_home: list[dict], fx_away: list[dict], league_names: dict,
+                    referee: dict | None, kickoff: datetime) -> dict:
+    """Stakes, schedule and conditions around one match, from BSD's event detail, league table, each team's fixtures and
+    the referee. Everything is optional; missing pieces are simply left out."""
+    ev = event or {}
+    hid, aid, lid = ev.get("home_team_id"), ev.get("away_team_id"), ev.get("league_id")
+    rows, zones = _flatten_standings(standings or {})
+    w = ev.get("weather") or {}
+    coaches = {}
+    for side in ("home", "away"):
+        c = ev.get(f"{side}_coach") or {}
+        if c.get("name"):
+            coaches[side] = {"name": c["name"], "style": c.get("tactical_profile"), "formation": c.get("preferred_formation")}
+    ref = None
+    if referee and referee.get("name"):
+        ref = {"name": referee["name"], "matches": referee.get("matches"), "yellow": referee.get("avg_yellow_per_match"), "red": referee.get("avg_red_per_match"),
+               "goals": referee.get("avg_goals_per_match"), "fouls": referee.get("avg_fouls_per_match")}
+    return {"round": ev.get("round_name") or (f"Round {ev['round_number']}" if ev.get("round_number") else None), "derby": bool(ev.get("is_local_derby")),
+            "neutral": bool(ev.get("is_neutral_ground")), "travel_km": ev.get("travel_distance_km"), "pitch": ev.get("pitch_condition"),
+            "weather": {"description": w.get("description"), "temperature_c": w.get("temperature_c"), "wind": w.get("wind_speed")} if w else None,
+            "coaches": coaches, "table": {"home": _table_row(rows, hid), "away": _table_row(rows, aid), "zones": [z.get("label") for z in zones if z.get("label")]} if rows else None,
+            "schedule": {"home": _team_schedule(fx_home or [], hid, kickoff, lid, league_names or {}), "away": _team_schedule(fx_away or [], aid, kickoff, lid, league_names or {})},
+            "referee": ref}

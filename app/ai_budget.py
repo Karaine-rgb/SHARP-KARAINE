@@ -73,5 +73,9 @@ class UsageLedger:
         self._last = self._clock()
         await self.store.log(self.provider, units, True, note)
 
+    async def record(self, units: int, note: str = "") -> None:
+        """Record spend that is only known afterwards (for example the tokens a reply actually used)."""
+        await self.store.log(self.provider, units, True, note)
+
     def block(self, reason: str) -> None:
         self.blocked = reason

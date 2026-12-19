@@ -46,14 +46,18 @@ async def round_prompt(round_label: str | None = None):
 
 @router.post("/ask")
 async def ask(body: MatchBody):
+    """Start the research run in the background (1-2 minutes); poll /ask/status."""
     try:
-        return await match_brief.ask(body.matchup_id)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        return match_brief.start_ask(body.matchup_id)
     except AiBudgetExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc))
     except AiError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=409 if "already running" in str(exc) else 503, detail=str(exc))
+
+
+@router.get("/ask/status")
+async def ask_status(matchup_id: int):
+    return match_brief.job_status(matchup_id)
 
 
 @router.get("/latest")
