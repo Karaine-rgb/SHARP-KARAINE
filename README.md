@@ -130,6 +130,11 @@ lineups) into one text. The "retrieval" is plain database queries; there is no i
   `GROQ_DAILY_CAP` 80) sit under the free allowances, every call is recorded in `ai_usage_log`, nothing is retried,
   and a rejected key (401/403) switches that provider off until the server restarts. A click is refused before any
   credit is spent if either allowance is short.
+- Checked live (Dec 2026, one real Liverpool v Tottenham run with synthetic tool data): 4 searches, 1 model request,
+  about 3,600 tokens, Groq accepted `reasoning_effort: low`. Findings that shaped the code: Tavily returned its own
+  company-profile pages and social posts as noise (now excluded), dates arrived in RFC 2822 form (now shown as
+  YYYY-MM-DD), results that name neither team are dropped, the model wrote citations as 【5】 (now normalised to [5]),
+  and it once attributed a claim to the wrong source number, so the numbered source list is there to be checked.
 - What it does and does not do: it explains the situation and the uncertainty (what the price reflects, form,
   injuries and likely lineup, stakes, rotation, venue, where sources disagree). It makes no pick and nothing here
   has been shown to predict results. The model can misread a snippet; search snippets can be old (dates are shown,

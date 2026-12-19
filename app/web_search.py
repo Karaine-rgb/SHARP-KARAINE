@@ -1,12 +1,30 @@
 """Tavily web search (free plan: 1,000 credits a month, no card; a basic search costs 1 credit)."""
 from __future__ import annotations
 
+from datetime import datetime
+from email.utils import parsedate_to_datetime
+
 import httpx
 
 from app.ai_budget import AiError, UsageLedger
 from app.config import settings
 
 MAX_SNIPPET = 900
+# Tavily's own "knowledge" pages (company profiles) and social posts came back as noise in a live test.
+EXCLUDE_DOMAINS = ["tavily.com", "facebook.com", "instagram.com", "tiktok.com"]
+
+
+def iso_date(value) -> str | None:
+    """Tavily gives dates as RFC 2822 ("Wed, 16 Dec 2026 06:03:00 GMT") or ISO; show them as YYYY-MM-DD."""
+    if not value:
+        return None
+    text = str(value).strip()
+    for parse in (lambda t: parsedate_to_datetime(t), lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))):
+        try:
+            return parse(text).date().isoformat()
+        except (TypeError, ValueError, IndexError):
+            continue
+    return text[:10]
 
 
 def parse_results(resp: dict, limit: int) -> list[dict]:
@@ -16,7 +34,7 @@ def parse_results(resp: dict, limit: int) -> list[dict]:
         if not url or not content:
             continue
         out.append({"title": (r.get("title") or url)[:160], "url": url, "content": content[:MAX_SNIPPET],
-                    "published": (r.get("published_date") or None)})
+                    "published": iso_date(r.get("published_date"))})
         if len(out) >= limit:
             break
     return out
@@ -35,7 +53,7 @@ class TavilyClient:
             raise AiError("TAVILY_API_KEY is not set on the server")
         await self.ledger.reserve(1, query)
         body = {"query": query[:380], "search_depth": "basic", "topic": topic, "max_results": max_results, "chunks_per_source": 2,
-                "include_published_date": True, "time_range": time_range}
+                "include_published_date": True, "time_range": time_range, "exclude_domains": EXCLUDE_DOMAINS}
         try:
             async with httpx.AsyncClient(timeout=30.0, transport=self._transport) as c:
                 r = await c.post(f"{self.base_url}/search", json=body, headers={"Authorization": f"Bearer {self.key}"})

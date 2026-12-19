@@ -82,6 +82,22 @@ async def test_tavily_search_request_and_parsing():
     assert [r["url"] for r in out] == ["https://a.test/1", "https://b.test/1"] and len(out[0]["content"]) == web_search.MAX_SNIPPET
     assert out[0]["published"] == "2026-12-18" and out[1]["published"] is None
     assert (await lg.snapshot())["used"] == 1
+    assert seen["body"]["exclude_domains"] == web_search.EXCLUDE_DOMAINS and "tavily.com" in web_search.EXCLUDE_DOMAINS
+
+
+def test_dates_are_shown_as_plain_dates():
+    assert web_search.iso_date("Wed, 16 Dec 2026 06:03:00 GMT") == "2026-12-16"
+    assert web_search.iso_date("2026-12-18T10:00:00Z") == "2026-12-18" and web_search.iso_date("2026-12-18") == "2026-12-18"
+    assert web_search.iso_date(None) is None and web_search.iso_date("") is None
+
+
+def test_results_must_name_one_of_the_teams():
+    pack = fake_pack()
+    ok = {"title": "Liverpool vs Tottenham preview", "content": "x"}
+    assert match_brief.relevant(ok, pack) and match_brief.relevant({"title": "t", "content": "news on the Spurs? no: Tottenham injuries"}, pack)
+    assert not match_brief.relevant({"title": "El Puerto de Mexico", "content": "department store"}, pack)
+    pack2 = fake_pack(match={**pack["match"], "home": "Manchester City", "away": "Hull City"})
+    assert match_brief.relevant({"title": "Manchester derby", "content": ""}, pack2) and not match_brief.relevant({"title": "Leeds City council", "content": ""}, pack2)
 
 
 @pytest.mark.asyncio
@@ -230,8 +246,8 @@ def wired(monkeypatch):
         body = json.loads(req.content)
         state["search_calls"].append(body["query"])
         n = len(state["search_calls"])
-        return httpx.Response(200, json={"results": [{"title": f"R{n}a", "url": f"https://x.test/{n}a", "content": "alpha", "published_date": "2026-12-18"},
-                                                      {"title": "dup", "url": "https://x.test/shared", "content": "same everywhere"}]})
+        return httpx.Response(200, json={"results": [{"title": f"R{n}a", "url": f"https://x.test/{n}a", "content": "Liverpool alpha", "published_date": "2026-12-18"},
+                                                      {"title": "dup", "url": "https://x.test/shared", "content": "Tottenham same everywhere"}]})
 
     def groq_handler(req):
         state["chat"] = json.loads(req.content)
@@ -259,6 +275,19 @@ async def test_ask_searches_then_asks_the_model_with_only_facts_and_results(wire
 
 
 @pytest.mark.asyncio
+async def test_ask_drops_results_that_name_neither_team(wired, monkeypatch):
+    def noisy(req):
+        return httpx.Response(200, json={"results": [{"title": "Tottenham & Co", "url": "https://k.test/a", "content": "company profile"},
+                                                      {"title": "El Puerto", "url": "https://k.test/b", "content": "department store in Mexico"},
+                                                      {"title": "Preview", "url": "https://k.test/c", "content": "Liverpool v Spurs team news"}]})
+    t, tl = tavily(noisy)
+    monkeypatch.setattr(web_search, "client", t); monkeypatch.setattr(web_search, "ledger", tl)
+    out = await match_brief.ask(7)
+    assert {s["url"] for s in out["sources"]} == {"https://k.test/a", "https://k.test/c"}      # the one naming neither team is dropped
+    assert "El Puerto" not in wired["chat"]["messages"][1]["content"]
+
+
+@pytest.mark.asyncio
 async def test_ask_continues_after_one_failed_search_and_stops_if_all_fail(wired, monkeypatch):
     calls = {"n": 0}
 
@@ -266,7 +295,7 @@ async def test_ask_continues_after_one_failed_search_and_stops_if_all_fail(wired
         calls["n"] += 1
         if calls["n"] == 2:
             return httpx.Response(500, text="boom")
-        return httpx.Response(200, json={"results": [{"title": "t", "url": f"https://y.test/{calls['n']}", "content": "c"}]})
+        return httpx.Response(200, json={"results": [{"title": "t", "url": f"https://y.test/{calls['n']}", "content": "Liverpool c"}]})
     t, tl = tavily(flaky)
     monkeypatch.setattr(web_search, "client", t); monkeypatch.setattr(web_search, "ledger", tl)
     out = await match_brief.ask(7)
@@ -331,3 +360,18 @@ async def test_api_endpoints(wired, monkeypatch):
     assert e.value.status_code == 429
     st = await brief_api.status()
     assert st["ai_ready"] is True and st["tavily"]["cap"] == 900 and st["groq"]["model"]
+
+
+@pytest.mark.asyncio
+async def test_a_storage_failure_does_not_lose_the_answer(wired, monkeypatch):
+    async def boom(query, *p):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(wired["db"], "fetchrow", boom)
+    out = await match_brief.ask(7)
+    assert out["answer"] == "Hard because X [1]." and out["stored"] is False and out["created_at"]
+
+
+def test_clean_answer_normalises_citation_brackets():
+    assert match_brief.clean_answer("Out: Van Dijk【5】 and Endo【9†L1-L3】; see 【FACTS】.") == "Out: Van Dijk[5] and Endo[9]; see (facts)."
+    assert match_brief.clean_answer("plain [2] stays") == "plain [2] stays"
+    assert "58 matches" in match_brief.SYSTEM and "58 matches" in match_brief.TASK

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timezone
 
 from app import ai_budget, bsd_extra, bsd_service, db, llm, web_search
@@ -165,6 +166,7 @@ TASK = """Task: explain what makes this game hard (or easier) to bet on. Cover, 
 4. Venue, weather, pitch, travel and referee if they matter.
 5. Where the data above disagrees with itself or with the news (for example the market views split, or a predicted lineup missing key players).
 6. What is still uncertain.
+(In my own small test of 58 matches Pinnacle's price followed team strength plus home advantage, and recent form added nothing detectable, so treat any claim that the price "reflects form" with caution unless you find evidence.)
 Rules: keep three things apart - "from the data above", "from the web (source + date)" and "my inference". Do not invent facts or statistics; if you cannot find something, say so. Give no pick and no certainty: this is for understanding the situation."""
 
 
@@ -200,7 +202,15 @@ SYSTEM = ("You are a careful football analyst helping someone understand a match
           "injuries and likely lineup, stakes / rotation / motivation, venue and weather, where sources disagree, and what is uncertain.\n"
           "Rules: use ONLY the FACTS and WEB RESULTS. Cite every web claim as [n] with the result's number. If a topic is not covered, write 'not found'. "
           "Say so when a web item is older than a week. Never invent statistics, quotes or lineups. Give no pick, no tip and no confidence level. "
-          "Keep it under 350 words, with short headings and bullets.")
+          "Note: in the tool owner's own small test (58 matches), Pinnacle's price followed team strength plus home advantage and recent form added nothing detectable, "
+          "so do not claim the price 'reflects form' unless a source or the facts show it. "
+          "Keep it under 300 words, with short headings and bullets.")
+
+
+def clean_answer(text: str) -> str:
+    """Models sometimes write citations as 【5】 or 【FACTS】; show them as [5] / (facts) so the page can link them."""
+    text = re.sub(r"【\s*(\d{1,2})[^】]*】", r"[\1]", text)
+    return re.sub(r"【\s*FACTS?\s*】", "(facts)", text, flags=re.I)
 
 
 def build_messages(facts: str, results: list[dict], max_chars: int) -> tuple[str, str]:
@@ -212,6 +222,18 @@ def build_messages(facts: str, results: list[dict], max_chars: int) -> tuple[str
         if len(user) <= max_chars or snippet <= 150:
             return SYSTEM, user[:max_chars]
         snippet -= 150
+
+
+def _team_words(name: str) -> list[str]:
+    words = [w.lower() for w in re.split(r"[^\w]+", name) if len(w) >= 4 and w.lower() not in {"city", "united", "town", "club"}]
+    return words or [name.lower()]
+
+
+def relevant(result: dict, pack: dict) -> bool:
+    """A search result is kept only if its title or snippet names one of the two teams (cuts unrelated hits)."""
+    text = f"{result['title']} {result['content']}".lower()
+    m = pack["match"]
+    return any(w in text for team in (m["home"], m["away"]) for w in _team_words(team))
 
 
 _lock = asyncio.Lock()
@@ -242,7 +264,7 @@ async def ask(matchup_id: int) -> dict:
                 continue
             used += 1
             for r in found:
-                if r["url"] in seen or len(results) >= 10:
+                if r["url"] in seen or len(results) >= 10 or not relevant(r, pack):
                     continue
                 seen.add(r["url"])
                 results.append({**r, "n": len(results) + 1})
@@ -250,12 +272,18 @@ async def ask(matchup_id: int) -> dict:
             raise AiError("no web results could be fetched" + (f" ({errors[0]})" if errors else "") + "; nothing was sent to the AI")
         system, user = build_messages(facts, results, settings.ai_max_prompt_chars)
         out = await llm.client.chat(system, user)
+        out["text"] = clean_answer(out["text"])
         sources = [{k: r[k] for k in ("n", "title", "url", "published")} for r in results]
-        row = await db.fetchrow(
-            """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage) values ($1,$2,$3,$4,$5,$6) returning created_at""",
-            matchup_id, out["model"], out["text"], json.dumps(sources), json.dumps([q["q"] for q in queries]), json.dumps(out["usage"]))
+        created = None
+        try:
+            row = await db.fetchrow(
+                """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage) values ($1,$2,$3,$4,$5,$6) returning created_at""",
+                matchup_id, out["model"], out["text"], json.dumps(sources), json.dumps([q["q"] for q in queries]), json.dumps(out["usage"]))
+            created = row["created_at"].isoformat() if row else None
+        except Exception:                # the answer cost credits: show it even if it could not be stored
+            logger.exception("could not store the AI answer for %s", matchup_id)
         return {"answer": out["text"], "sources": sources, "model": out["model"], "searches_used": used, "search_errors": errors,
-                "usage": out["usage"], "created_at": row["created_at"].isoformat() if row else None}
+                "usage": out["usage"], "created_at": created or datetime.now(timezone.utc).isoformat(), "stored": created is not None}
 
 
 async def latest(matchup_id: int) -> dict | None:
