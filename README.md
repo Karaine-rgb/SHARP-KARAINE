@@ -74,8 +74,9 @@ accounts to raise the free-plan limit, so there is deliberately no key pool.
 - Checked against the live API (free plan): the base URL and the `x-apisports-key` header, the quota
   headers (`x-ratelimit-requests-remaining/-limit` daily, `x-ratelimit-remaining/-limit` per minute, 10 a
   minute), the date window and the missing `ids` parameter above, and a whole day of fixtures in one
-  response (766 fixtures for one day). `/status` also counts as a request. Not yet checked live: a full
-  link-and-fetch run on real matches.
+  response (766 fixtures for one day). `/status` also counts as a request. A full link-and-fetch run on
+  real fixtures also worked (finished matches scored, a penalty shoot-out stored its 90-minute score, a
+  postponed match reported and not scored).
 - Their terms forbid reselling the data and may require licences for betting platforms. This tool is for
   your own analysis; keep the dashboard private.
 
