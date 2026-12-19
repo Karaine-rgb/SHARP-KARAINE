@@ -74,6 +74,7 @@ class RequestBudget:
         self._recent: deque[datetime] = deque()
         self._blocked_until: datetime | None = None   # per-minute cool-off after an API rate-limit error
         self._exhausted_day = None                     # the API told us the daily quota is gone
+        self.suspended: str | None = None              # the API told us the account is suspended: stop everything
         self._lock: asyncio.Lock | None = None
 
     # ------------------------------------------------------------ state
@@ -90,7 +91,7 @@ class RequestBudget:
     def remaining(self, now: datetime | None = None) -> int:
         now = now or self._now()
         self._roll(now)
-        if self._exhausted_day == self._day:
+        if self.suspended or self._exhausted_day == self._day:
             return 0
         left = self.daily_cap - self.used_today
         if self.api_remaining is not None:
@@ -115,6 +116,7 @@ class RequestBudget:
             "used_today": self.used_today, "daily_cap": self.daily_cap, "plan_limit": self.plan_limit,
             "api_remaining": self.api_remaining, "remaining": rem, "minute_cap": self.minute_cap,
             "paused": rem <= 0, "resets_at": tomorrow.isoformat(),
+            "suspended": bool(self.suspended), "suspended_message": self.suspended,
         }
 
     # ------------------------------------------------------------ lifecycle
@@ -137,6 +139,8 @@ class RequestBudget:
         async with self._lock:
             while True:
                 now = self._now()
+                if self.suspended:
+                    raise BudgetExceeded(f"API-Football says the account is suspended ({self.suspended}); no requests are sent until you resume")
                 if self.remaining(now) <= 0:
                     raise BudgetExceeded(
                         f"API-Football daily budget used up ({self.used_today}/{self.daily_cap}); resets at 00:00 UTC"
@@ -167,8 +171,14 @@ class RequestBudget:
         """The API itself said we are over a limit: stop for the day (quota) or a minute (rate)."""
         text = json.dumps(errors).lower() if errors else ""
         now = self._now()
-        if "ratelimit" in text or "too many" in text:
+        if "suspend" in text:
+            self.suspended = (json.dumps(errors) if not isinstance(errors, str) else errors)[:200]
+        elif "ratelimit" in text or "too many" in text:
             self._blocked_until = now + timedelta(seconds=65)
         elif "request" in text and ("limit" in text or "quota" in text or "reached" in text):
             self._roll(now)
             self._exhausted_day = self._day
+
+    def resume(self) -> None:
+        """Clear the suspension flag (after the account has been reinstated on their dashboard)."""
+        self.suspended = None

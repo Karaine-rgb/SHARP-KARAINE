@@ -122,3 +122,19 @@ async def test_mock_mode_needs_no_key_and_serves_fixtures():
     assert len(day) == 3 and day[0]["fixture"]["status"]["short"] in ("FT", "NS")
     ids = [d["fixture"]["id"] for d in day]
     assert [d["fixture"]["id"] for d in await client.fixtures_by_ids(ids)] == ids
+
+
+@pytest.mark.asyncio
+async def test_after_a_suspension_error_no_further_request_is_sent():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, json=ok_body(errors={"access": "Your account is suspended, check on https://dashboard.api-football.com."}))
+
+    client, budget = make_client(handler)
+    with pytest.raises(AFError, match="suspended"):
+        await client.fixtures_by_date("2026-12-19")
+    with pytest.raises(BudgetExceeded, match="suspended"):
+        await client.fixtures_by_date("2026-12-19")
+    assert len(calls) == 1

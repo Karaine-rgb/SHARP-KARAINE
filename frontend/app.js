@@ -602,6 +602,9 @@ function renderAfStatus() {
   if (!s.configured) {
     cls = "af-off";
     text = "AF off";
+  } else if (s.suspended) {
+    cls = "af-paused";
+    text = "AF suspended";
   } else if (s.paused) {
     cls = "af-paused";
     text = `AF ${s.used_today}/${s.daily_cap} · paused`;
@@ -617,8 +620,21 @@ function renderAfStatus() {
   document.getElementById("btn-af-scores").disabled = !s.configured || s.paused;
 }
 
-document.getElementById("af-pill").onclick = () => {
+document.getElementById("af-pill").onclick = async () => {
   if (!afStatus) return;
+  if (afStatus.suspended) {
+    const resume = await askYesNo(
+      "API-Football account suspended",
+      `API-Football refused a request: ${afStatus.suspended_message}\nNo requests are sent while this is set, so a suspended account is not hit again.\nResolve it on dashboard.api-football.com first. Press Resume only after the account has been reinstated; the next request will show whether it is.`,
+      "Resume",
+      "Close"
+    );
+    if (resume) {
+      await afCall("/apifootball/resume", { method: "POST" });
+      await loadAfStatus();
+    }
+    return;
+  }
   askYesNo(
     "API-Football requests",
     afStatus.configured

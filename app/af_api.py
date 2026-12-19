@@ -30,6 +30,14 @@ async def status():
     return {"configured": c.configured, "mock": c.mock, "auto_results": settings.af_auto_results, **c.budget.snapshot()}
 
 
+@router.post("/resume")
+async def resume():
+    """Clear the 'account suspended' stop after fixing it with API-Football. The next request tells
+    whether it really is reinstated (and stops again if not)."""
+    af_client.client.budget.resume()
+    return {"ok": True}
+
+
 @router.get("/link")
 async def link_get(matchup_id: int):
     return await af_service.get_link(matchup_id)

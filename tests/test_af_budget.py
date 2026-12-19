@@ -119,3 +119,15 @@ def test_quota_headers_are_read_case_insensitively():
     assert quota_from_headers({"X-RateLimit-Requests-Remaining": "73", "x-ratelimit-requests-limit": "100"}) == (73, 100)
     assert quota_from_headers({}) == (None, None)
     assert quota_from_headers({"x-ratelimit-requests-remaining": "n/a"}) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_account_stops_every_request_until_resumed():
+    b, _ = make(daily=90, minute=10)
+    b.note_api_error({"access": "Your account is suspended, check on https://dashboard.api-football.com."})
+    assert b.remaining() == 0 and b.snapshot()["suspended"] is True and "suspended" in b.snapshot()["suspended_message"]
+    with pytest.raises(BudgetExceeded, match="suspended"):
+        await b.acquire()
+    b.resume()
+    assert b.remaining() == 90
+    await b.acquire()

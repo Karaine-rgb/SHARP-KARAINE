@@ -91,3 +91,12 @@ async def test_summary_rows_carry_the_link_and_score_source(monkeypatch):
     rows = await api.matches_summary(round_label="R")
     assert rows[0]["af_fixture_id"] == 555 and rows[0]["score_source"] == "api"
     assert "left join af_fixture_links" in queries[0]
+
+
+@pytest.mark.asyncio
+async def test_status_shows_a_suspension_and_resume_clears_it(monkeypatch):
+    client = install_client(monkeypatch)
+    client.budget.note_api_error({"access": "Your account is suspended"})
+    assert (await af_api.status())["suspended"] is True
+    assert await af_api.resume() == {"ok": True}
+    assert (await af_api.status())["suspended"] is False
