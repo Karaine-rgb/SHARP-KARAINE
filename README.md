@@ -45,7 +45,7 @@ favorite, and charts of the raw series.
   The movement readings are computed on demand from those snapshots, so
   nothing derived is stored.
 
-## BSD sports data (optional): linking, automatic scores, team news, consensus odds
+## BSD sports data (optional): linking, automatic scores, team news, odds, forecasts, schedule alerts
 
 Set `BSD_API_TOKEN` (a Railway variable) to switch it on. Get a free token by registering at
 https://sports.bzzoiro.com (no card). The free football plan allows **7,500 requests a day** per account;
@@ -80,6 +80,24 @@ Per-bookmaker odds are a paid add-on and are **not** used.
   bookmakers). It is compared with Pinnacle's fair price as it stood when the consensus last changed, with the edge
   (consensus price x Pinnacle's fair probability - 1), the consensus's movement since the first snapshot, and an
   off-market flag (3 points or more from Pinnacle). Snapshots are stored only when prices change.
+- **Market views vs Pinnacle** (match panel): Pinnacle's fair probabilities next to BSD's bookmaker consensus, BSD's
+  own goals-model forecast (expected goals, over 2.5, both-teams-to-score, likeliest score; BSD says it is a
+  Dixon-Coles model blended with the de-vigged market, so it is **not independent of the odds**) and Polymarket
+  (a prediction market, rescaled to sum to 100%; BSD has none for most matches outside the big leagues, which is
+  normal and not an error). Each is compared with Pinnacle as it stood when that view was captured, with an
+  "off Pinnacle" flag at 3 points. Snapshots are kept (only when the numbers move) so they can be studied later.
+  The same panel shows each team's last-5 form and the head-to-head record.
+- **Schedule alerts**: each linked match's BSD event is re-read (hourly inside six hours of kickoff, every three
+  hours before that) and a **schedule** tag appears on the row, with the detail in the match panel, if BSD moves
+  the kickoff, postpones/cancels the match, drops the event, or lists a kickoff more than 30 minutes from
+  Pinnacle's. (BSD's global change feed is not used: it is capped at 100 rows across every league.)
+- **BSD sources vs Pinnacle** (under the signal scorecard): for settled linked matches, each source's last
+  probabilities stored before kickoff are scored with favourite hit rate, Brier score and log-loss, only on the
+  matches every listed source covers. This is the honest test of whether any BSD view adds information beyond
+  Pinnacle; with a few dozen matches the gaps are inside the noise, so read it only once it covers many rounds.
+  BSD's own historical predictions are deliberately not used: they may be computed after the fact, which would
+  leak the result into the test; only forecasts this tool stored before kickoff count.
+  Request cost per linked match: forecasts 2, schedule about 1 per check, form/head-to-head 3 once a day.
 - Background jobs (`BSD_AUTO_RESULTS`, `BSD_AUTO_NEWS`, `BSD_AUTO_ODDS`, default on) run about every 20 minutes
   for the monitored round's linked matches: news and odds more often as kickoff nears, odds on BSD's own refresh
   schedule.

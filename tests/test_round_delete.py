@@ -27,7 +27,7 @@ async def test_purge_deletes_children_before_matches_in_chunks(monkeypatch):
         by_chunk.setdefault(tuple(ids), []).append(q.split()[2] if q.startswith("delete from") else q)
     assert set(by_chunk) == {(1, 2, 3), (4, 5)}  # 3 matches per chunk
     for qs in by_chunk.values():
-        assert qs == ["market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_event_links", "bsd_absences", "bsd_lineups", "bsd_odds_snapshots", "matchups"]
+        assert qs == ["market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_event_links", "bsd_absences", "bsd_lineups", "bsd_odds_snapshots", "bsd_forecasts", "bsd_alerts", "bsd_context", "matchups"]
 
 
 @pytest.mark.asyncio

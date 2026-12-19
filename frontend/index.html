@@ -84,6 +84,13 @@
           </table>
         </div>
       </details>
+      <details id="sc-sources" class="sc-all">
+        <summary>BSD sources vs Pinnacle (settled matches)</summary>
+        <p class="dim small">Each source's last 1X2 probabilities stored before kickoff, scored on the settled matches that every listed source covers.
+          Brier score and log-loss: lower is better (a flat 1/3-1/3-1/3 forecast scores 0.667 and 1.099). With a few dozen matches the gaps
+          between sources are inside the noise; this fills in round by round and is only worth reading once it covers many matches.</p>
+        <div id="sc-sources-body"></div>
+      </details>
     </section>
     <table id="summary-table">
       <thead>
@@ -222,6 +229,20 @@
       </p>
       <div class="odds-head"><span id="odds-status" class="small dim"></span> <button id="odds-fetch" class="btn btn-ghost btn-sm">Fetch odds now (1 request)</button></div>
       <div id="odds-body"></div>
+    </section>
+
+    <section id="dd-views" class="odds-section hidden">
+      <h3>Market views vs Pinnacle <span class="pill-experimental">BSD</span></h3>
+      <p class="dim small">
+        Pinnacle's fair probabilities beside three other views of the same match: BSD's bookmaker consensus, BSD's own goals model
+        (a Dixon-Coles model blended with the market, so it is not independent of the odds) and Polymarket (a prediction market; thin
+        outside the big leagues, and its prices are rescaled to sum to 100%). Each is compared with Pinnacle as it stood when that view
+        was captured. Descriptive only: none of these has been shown to beat Pinnacle's closing line here. The scorecard counts how each
+        one does as results come in.
+      </p>
+      <div id="views-alerts"></div>
+      <div class="odds-head"><span id="views-status" class="small dim"></span> <button id="views-refresh" class="btn btn-ghost btn-sm">Refresh these (3-6 requests)</button></div>
+      <div id="views-body"></div>
     </section>
 
     <section class="margin-section">

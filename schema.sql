@@ -234,3 +234,43 @@ create table if not exists bsd_odds_snapshots (
     margin_pct      double precision not null
 );
 create index if not exists idx_bsd_odds_match on bsd_odds_snapshots (matchup_id, captured_at);
+
+alter table bsd_event_links add column if not exists forecast_checked_at timestamptz;
+alter table bsd_event_links add column if not exists schedule_checked_at timestamptz;
+alter table bsd_event_links add column if not exists context_checked_at timestamptz;
+
+create table if not exists bsd_forecasts (
+    id          bigserial primary key,
+    matchup_id  bigint not null references matchups(id) on delete cascade,
+    event_id    bigint not null,
+    source      text not null,
+    captured_at timestamptz not null default now(),
+    p_home      double precision not null,
+    p_draw      double precision not null,
+    p_away      double precision not null,
+    xg_home     double precision,
+    xg_away     double precision,
+    over25      double precision,
+    btts        double precision,
+    detail      jsonb
+);
+create index if not exists idx_bsd_forecasts_match on bsd_forecasts (matchup_id, source, captured_at);
+
+create table if not exists bsd_alerts (
+    id          bigserial primary key,
+    matchup_id  bigint not null references matchups(id) on delete cascade,
+    kind        text not null,
+    old_value   text not null default '',
+    new_value   text not null default '',
+    text        text not null,
+    created_at  timestamptz not null default now(),
+    unique (matchup_id, kind, old_value, new_value)
+);
+
+create table if not exists bsd_context (
+    matchup_id  bigint primary key references matchups(id) on delete cascade,
+    fetched_at  timestamptz not null default now(),
+    h2h         jsonb,
+    form_home   jsonb,
+    form_away   jsonb
+);

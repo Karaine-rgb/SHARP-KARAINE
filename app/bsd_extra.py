@@ -1,0 +1,271 @@
+"""The rest of BSD's free data, joined to what the tool already holds about a match: BSD's goals-model
+forecast, Polymarket prices, head-to-head and form, schedule changes (kickoff moved / postponed), a side-by-side
+"market views" panel next to Pinnacle's fair probabilities, and a per-source scorecard that measures, over
+settled matches, whether any of it does better than Pinnacle. Descriptive only.
+
+Request cost per linked match: forecasts 2 (model + Polymarket), schedule 1, context 3 (head-to-head + two
+teams' form, at most once a day). With the 7,500-a-day free allowance and a ~17-match round that is a few hundred
+a day at most; the background passes use BSD's own cadence plus the same reserve as the other jobs."""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from app import bsd_client as _bsd
+from app import bsd_events, bsd_odds, bsd_views, db
+from app.bsd_budget import BudgetExceeded
+from app.bsd_client import BsdClient, BsdError
+from app.bsd_service import _PIN, _pin_json, _upcoming_links
+
+logger = logging.getLogger("bsd_extra")
+
+CONTEXT_TTL = timedelta(hours=24)
+SCHEDULE_EVERY = timedelta(hours=3)
+
+
+def _client() -> BsdClient:
+    return _bsd.client
+
+
+def _same(a: dict | None, b: dict, keys: tuple[str, ...]) -> bool:
+    if a is None:
+        return False
+    return all(abs((a[k] or 0.0) - (b[k] or 0.0)) < 5e-4 for k in keys)
+
+
+# --------------------------------------------------------------------------------------------- forecasts
+async def _store_forecast(matchup_id: int, event_id: int, source: str, probs: list[float], extra: dict, detail: dict) -> bool:
+    last = await db.fetchrow(
+        """select p_home, p_draw, p_away, xg_home, xg_away, over25, btts from bsd_forecasts
+           where matchup_id = $1 and source = $2 order by captured_at desc limit 1""", matchup_id, source)
+    new = {"p_home": probs[0], "p_draw": probs[1], "p_away": probs[2], "xg_home": extra.get("xg_home"), "xg_away": extra.get("xg_away"),
+           "over25": extra.get("over25"), "btts": extra.get("btts")}
+    if _same(last, new, tuple(new)):
+        return False
+    await db.execute(
+        """insert into bsd_forecasts (matchup_id, event_id, source, p_home, p_draw, p_away, xg_home, xg_away, over25, btts, detail)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
+        matchup_id, event_id, source, *new.values(), json.dumps(detail))
+    return True
+
+
+async def fetch_forecasts(matchup_id: int) -> dict:
+    """Read BSD's forecast and Polymarket prices for one linked match (2 requests); a row is stored only when the
+    numbers moved."""
+    link = await db.fetchrow("select event_id from bsd_event_links where matchup_id = $1", matchup_id)
+    if link is None:
+        raise LookupError("link the match to a BSD event first")
+    b = _client().budget
+    before = b.used_today
+    eid = link["event_id"]
+    out = {"model": False, "polymarket": False, "stored": []}
+    pred = bsd_views.parse_prediction(await _client().event_prediction(eid))
+    if pred is not None:
+        out["model"] = True
+        if await _store_forecast(matchup_id, eid, "model", pred["probs"], pred,
+                                 {"likely_score": pred["likely_score"], "confidence": pred["confidence"], "version": pred["version"]}):
+            out["stored"].append("model")
+    poly = bsd_views.parse_polymarket(await _client().event_polymarket(eid))
+    if poly is not None:
+        out["polymarket"] = True
+        if await _store_forecast(matchup_id, eid, "polymarket", poly["probs"], poly,
+                                 {"raw_sum": poly["raw_sum"], "liquidity": poly["liquidity"], "volume_24h": poly["volume_24h"]}):
+            out["stored"].append("polymarket")
+    await db.execute("update bsd_event_links set forecast_checked_at = now() where matchup_id = $1", matchup_id)
+    out["requests_used"] = b.used_today - before
+    return out
+
+
+# --------------------------------------------------------------------------------------------- schedule
+async def check_schedule(matchup_id: int) -> dict:
+    """One request: has BSD moved this match's kickoff, postponed it or dropped it?"""
+    row = await db.fetchrow(
+        """select l.event_id, l.bsd_kickoff, m.start_time from bsd_event_links l join matchups m on m.id = l.matchup_id
+           where l.matchup_id = $1""", matchup_id)
+    if row is None:
+        raise LookupError("link the match to a BSD event first")
+    b = _client().budget
+    before = b.used_today
+    raw = await _client().event(row["event_id"])
+    ev = bsd_events.parse_event(raw) if raw else None
+    if ev is None:
+        alerts = [{"kind": "missing", "old": "", "new": "missing", "text": "BSD no longer returns this event"}]
+    else:
+        alerts = bsd_views.schedule_alerts(row["bsd_kickoff"], row["start_time"], ev)
+    new = []
+    for a in alerts:
+        got = await db.fetchval(
+            """insert into bsd_alerts (matchup_id, kind, old_value, new_value, text) values ($1,$2,$3,$4,$5)
+               on conflict (matchup_id, kind, old_value, new_value) do nothing returning id""",
+            matchup_id, a["kind"], a["old"] or "", a["new"] or "", a["text"])
+        if got is not None:
+            new.append(a)
+    if ev is not None and ev["kickoff"] is not None:
+        await db.execute("update bsd_event_links set bsd_kickoff = $2, schedule_checked_at = now() where matchup_id = $1", matchup_id, ev["kickoff"])
+    else:
+        await db.execute("update bsd_event_links set schedule_checked_at = now() where matchup_id = $1", matchup_id)
+    return {"requests_used": b.used_today - before, "alerts": alerts, "new_alerts": new}
+
+
+# --------------------------------------------------------------------------------------------- context
+async def fetch_context(matchup_id: int) -> dict:
+    """Head-to-head and each team's last-5 form (3 requests)."""
+    link = await db.fetchrow("select event_id, home_team_id, away_team_id from bsd_event_links where matchup_id = $1", matchup_id)
+    if link is None:
+        raise LookupError("link the match to a BSD event first")
+    b = _client().budget
+    before = b.used_today
+    h2h = bsd_views.parse_h2h(await _client().event_h2h(link["event_id"]))
+    forms = []
+    for tid in (link["home_team_id"], link["away_team_id"]):
+        forms.append(bsd_views.parse_form(await _client().team_form(tid)) if tid else None)
+    await db.execute(
+        """insert into bsd_context (matchup_id, fetched_at, h2h, form_home, form_away) values ($1, now(), $2, $3, $4)
+           on conflict (matchup_id) do update set fetched_at = now(), h2h = $2, form_home = $3, form_away = $4""",
+        matchup_id, json.dumps(h2h), json.dumps(forms[0]), json.dumps(forms[1]))
+    await db.execute("update bsd_event_links set context_checked_at = now() where matchup_id = $1", matchup_id)
+    return {"requests_used": b.used_today - before, "h2h": h2h is not None, "form_home": forms[0] is not None, "form_away": forms[1] is not None}
+
+
+# --------------------------------------------------------------------------------------------- panel
+async def _pin_asof(matchup_id: int, when: datetime | None, latest) -> dict | None:
+    if when is not None:
+        r = await db.fetchrow(_PIN + " and captured_at <= $2 order by captured_at desc limit 1", matchup_id, when)
+        if r is not None:
+            return _pin_json(r)
+    return _pin_json(latest)
+
+
+def _loads(v):
+    return json.loads(v) if isinstance(v, str) else v
+
+
+async def views_panel(matchup_id: int) -> dict:
+    """Pinnacle, BSD's consensus, BSD's model and Polymarket side by side, plus schedule alerts and context."""
+    link = await db.fetchrow(
+        "select l.event_id, m.home_team, m.away_team from bsd_event_links l join matchups m on m.id = l.matchup_id where l.matchup_id = $1", matchup_id)
+    if link is None:
+        return {"linked": False}
+    latest_pin = await db.fetchrow(_PIN + " order by captured_at desc limit 1", matchup_id)
+    pin = _pin_json(latest_pin)
+    rows = [{"name": "pinnacle", "probs": pin["fair"], "at": pin["captured_at"], "delta_pp": [0.0, 0.0, 0.0], "off_market": False,
+             "extra": {"margin_pct": pin["margin_pct"]}}] if pin else []
+    cons = await db.fetchrow(
+        """select captured_at, last_change_at, fair_home, fair_draw, fair_away, margin_pct, over25_odd, under25_odd
+           from bsd_odds_snapshots where matchup_id = $1 order by captured_at desc limit 1""", matchup_id)
+    if cons is not None:
+        when = cons["last_change_at"] or cons["captured_at"]
+        ref = await _pin_asof(matchup_id, when, latest_pin)
+        probs = [cons["fair_home"], cons["fair_draw"], cons["fair_away"]]
+        rows.append({"name": "consensus", "probs": probs, "at": when.isoformat(), **bsd_views.compare_to_pinnacle(probs, ref["fair"] if ref else None),
+                     "extra": {"margin_pct": cons["margin_pct"]}})
+    for src in ("model", "polymarket"):
+        f = await db.fetchrow(
+            """select captured_at, p_home, p_draw, p_away, xg_home, xg_away, over25, btts, detail from bsd_forecasts
+               where matchup_id = $1 and source = $2 order by captured_at desc limit 1""", matchup_id, src)
+        if f is None:
+            continue
+        ref = await _pin_asof(matchup_id, f["captured_at"], latest_pin)
+        probs = [f["p_home"], f["p_draw"], f["p_away"]]
+        extra = {"xg_home": f["xg_home"], "xg_away": f["xg_away"], "over25": f["over25"], "btts": f["btts"], **(_loads(f["detail"]) or {})}
+        rows.append({"name": src, "probs": probs, "at": f["captured_at"].isoformat(),
+                     **bsd_views.compare_to_pinnacle(probs, ref["fair"] if ref else None), "extra": extra})
+    alerts = await db.fetch("select kind, old_value, new_value, text, created_at from bsd_alerts where matchup_id = $1 order by created_at desc limit 10", matchup_id)
+    ctx = await db.fetchrow("select fetched_at, h2h, form_home, form_away from bsd_context where matchup_id = $1", matchup_id)
+    return {"linked": True, "home": link["home_team"], "away": link["away_team"], "sources": rows, "agreement": bsd_views.agreement([{"name": r["name"], "probs": r["probs"]} for r in rows]),
+            "alerts": [{"kind": a["kind"], "old": a["old_value"], "new": a["new_value"], "text": a["text"], "at": a["created_at"].isoformat()} for a in alerts],
+            "context": None if ctx is None else {"fetched_at": ctx["fetched_at"].isoformat(), "h2h": _loads(ctx["h2h"]),
+                                                 "form_home": _loads(ctx["form_home"]), "form_away": _loads(ctx["form_away"])}}
+
+
+# --------------------------------------------------------------------------------------------- scorecard
+async def sources_scorecard() -> dict:
+    """Per source, on settled matches that every source covers: favourite hit rate, Brier score and log-loss of
+    the last probabilities stored at or before kickoff. Settled = a final score entered (typed or from BSD)."""
+    settled = await db.fetch(
+        """select m.id, m.start_time, m.home_score, m.away_score from matchups m join bsd_event_links l on l.matchup_id = m.id
+           where m.home_score is not null and m.away_score is not null and m.mjp_round_label is distinct from '__deleting__'""")
+    ids = [r["id"] for r in settled]
+    sources: dict[int, dict] = {i: {} for i in ids}
+    if ids:
+        for r in await db.fetch(
+                """select distinct on (s.matchup_id) s.matchup_id, s.fair_home_prob, s.fair_draw_prob, s.fair_away_prob
+                   from market_snapshots s join matchups m on m.id = s.matchup_id
+                   where s.matchup_id = any($1::bigint[]) and s.market_type = 'moneyline' and s.period = 0 and s.is_alternate = false
+                     and s.status is distinct from 'suspended' and s.fair_home_prob is not null and s.draw_price is not null
+                     and s.captured_at <= m.start_time order by s.matchup_id, s.captured_at desc""", ids):
+            sources[r["matchup_id"]]["pinnacle"] = [r["fair_home_prob"], r["fair_draw_prob"], r["fair_away_prob"]]
+        for r in await db.fetch(
+                """select distinct on (o.matchup_id) o.matchup_id, o.fair_home, o.fair_draw, o.fair_away
+                   from bsd_odds_snapshots o join matchups m on m.id = o.matchup_id
+                   where o.matchup_id = any($1::bigint[]) and o.captured_at <= m.start_time order by o.matchup_id, o.captured_at desc""", ids):
+            sources[r["matchup_id"]]["consensus"] = [r["fair_home"], r["fair_draw"], r["fair_away"]]
+        for r in await db.fetch(
+                """select distinct on (f.matchup_id, f.source) f.matchup_id, f.source, f.p_home, f.p_draw, f.p_away
+                   from bsd_forecasts f join matchups m on m.id = f.matchup_id
+                   where f.matchup_id = any($1::bigint[]) and f.captured_at <= m.start_time order by f.matchup_id, f.source, f.captured_at desc""", ids):
+            sources[r["matchup_id"]][r["source"]] = [r["p_home"], r["p_draw"], r["p_away"]]
+    from app.scorecard import result_side
+    matches = [{"result": result_side(r["home_score"], r["away_score"]), "sources": sources[r["id"]]} for r in settled]
+    coverage = {n: sum(1 for m in matches if m["sources"].get(n)) for n in ("pinnacle", "consensus", "model", "polymarket")}
+    # compare only the sources that exist for at least one settled match; Polymarket is often absent, so it is
+    # scored on its own (its matches only) when included - see "compare" below
+    out = {"settled_linked": len(matches), "coverage": coverage, "compare": {}}
+    for label, names in (("pinnacle_vs_bsd", ("pinnacle", "consensus", "model")), ("with_polymarket", ("pinnacle", "consensus", "model", "polymarket"))):
+        sub = [{"result": m["result"], "sources": {n: m["sources"][n] for n in names if m["sources"].get(n)}} for m in matches]
+        sub = [m for m in sub if all(n in m["sources"] for n in names)]
+        out["compare"][label] = bsd_views.score_sources(sub) if sub else {"matches": 0, "sources": []}
+    return out
+
+
+# --------------------------------------------------------------------------------------------- background passes
+async def _round(round_label, key: str, one, requests_each: int, max_matches: int, reserve: int, last_key: str,
+                 due_fn=None) -> dict:
+    rows = await _upcoming_links(round_label)
+    b = _client().budget
+    now = datetime.now(timezone.utc)
+    matches = [{"matchup_id": r["matchup_id"], "kickoff": r["kickoff"], "last_fetch": r[last_key], "next_update_at": None} for r in rows]
+    chosen = due_fn(matches, now) if due_fn else bsd_odds.plan_refresh(matches, now, max(0, (b.remaining() - reserve) // requests_each), max_n=max_matches)
+    report = {"requests_used": 0, key: [], "errors": []}
+    before = b.used_today
+    for m in chosen:
+        if b.remaining() - reserve < requests_each:
+            break
+        try:
+            out = await one(m["matchup_id"])
+        except BudgetExceeded as exc:
+            report["errors"].append(str(exc))
+            break
+        except (BsdError, LookupError) as exc:
+            report["errors"].append(f"match {m['matchup_id']}: {exc}")
+            continue
+        report[key].append({"matchup_id": m["matchup_id"], **{k: v for k, v in out.items() if k in ("stored", "new_alerts", "model", "polymarket")}})
+    report["requests_used"] = b.used_today - before
+    return report
+
+
+async def refresh_forecasts_round(round_label: str | None = None, max_matches: int = 12, reserve: int = 500) -> dict:
+    return await _round(round_label, "fetched", fetch_forecasts, 2, max_matches, reserve, "forecast_checked_at")
+
+
+def _schedule_due(max_n: int):
+    def pick(matches, now):
+        due = [m for m in matches if m["last_fetch"] is None or now - m["last_fetch"] >= (SCHEDULE_EVERY if (m["kickoff"] - now) > timedelta(hours=6) else timedelta(hours=1))]
+        return sorted(due, key=lambda m: m["kickoff"])[:max_n]
+    return pick
+
+
+async def check_schedule_round(round_label: str | None = None, max_matches: int = 30, reserve: int = 500) -> dict:
+    return await _round(round_label, "checked", check_schedule, 1, max_matches, reserve, "schedule_checked_at", due_fn=_schedule_due(max_matches))
+
+
+def _context_due(max_n: int):
+    def pick(matches, now):
+        due = [m for m in matches if m["last_fetch"] is None or now - m["last_fetch"] >= CONTEXT_TTL]
+        return sorted(due, key=lambda m: m["kickoff"])[:max_n]
+    return pick
+
+
+async def refresh_context_round(round_label: str | None = None, max_matches: int = 6, reserve: int = 500) -> dict:
+    return await _round(round_label, "fetched", fetch_context, 3, max_matches, reserve, "context_checked_at", due_fn=_context_due(max_matches))

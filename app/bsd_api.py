@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app import bsd_client, bsd_service
+from app import bsd_client, bsd_extra, bsd_service
 from app.bsd_budget import BudgetExceeded
 from app.bsd_client import BsdError, BsdNotConfigured, BsdPlanError
 from app.config import settings
@@ -138,12 +138,43 @@ async def odds_fetch(body: MatchBody):
         raise _http(exc)
 
 
+@router.get("/views")
+async def views_get(matchup_id: int):
+    """Pinnacle, BSD consensus, BSD model and Polymarket side by side, schedule alerts, form and head-to-head."""
+    return await bsd_extra.views_panel(matchup_id)
+
+
+@router.post("/views/refresh")
+async def views_refresh(body: MatchBody):
+    """Read forecasts + Polymarket (2 requests), the schedule (1) and, if older than a day, form/head-to-head (3)."""
+    try:
+        before = bsd_client.client.budget.used_today
+        out = {"forecasts": await bsd_extra.fetch_forecasts(body.matchup_id), "schedule": await bsd_extra.check_schedule(body.matchup_id)}
+        ctx_age = await bsd_extra.db.fetchval("select now() - context_checked_at from bsd_event_links where matchup_id = $1", body.matchup_id)
+        if ctx_age is None or ctx_age >= bsd_extra.CONTEXT_TTL:
+            out["context"] = await bsd_extra.fetch_context(body.matchup_id)
+        out["requests_used"] = bsd_client.client.budget.used_today - before
+        return out
+    except _ERRORS as exc:
+        raise _http(exc)
+
+
+@router.get("/sources/scorecard")
+async def sources_scorecard():
+    """How each probability source did on settled linked matches (see bsd_views.score_sources)."""
+    return await bsd_extra.sources_scorecard()
+
+
 @router.post("/refresh-round")
 async def refresh_round(body: RoundBody):
-    """Refresh team news and consensus odds of the round's linked matches that are due."""
+    """Refresh team news, consensus odds, forecasts and schedule checks of the round's linked matches that are due."""
     try:
         news = await bsd_service.refresh_news_round(body.round_label, max_matches=30)
         odds = await bsd_service.fetch_odds_round(body.round_label, max_matches=60)
-        return {"news": news, "odds": odds, "requests_used": news["requests_used"] + odds["requests_used"]}
+        forecasts = await bsd_extra.refresh_forecasts_round(body.round_label, max_matches=60)
+        schedule = await bsd_extra.check_schedule_round(body.round_label, max_matches=60)
+        context = await bsd_extra.refresh_context_round(body.round_label, max_matches=30)
+        used = sum(x["requests_used"] for x in (news, odds, forecasts, schedule, context))
+        return {"news": news, "odds": odds, "forecasts": forecasts, "schedule": schedule, "context": context, "requests_used": used}
     except _ERRORS as exc:
         raise _http(exc)

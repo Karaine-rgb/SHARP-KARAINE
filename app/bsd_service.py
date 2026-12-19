@@ -397,7 +397,8 @@ async def odds_panel(matchup_id: int) -> dict:
 async def _upcoming_links(round_label: str | None) -> list:
     cond, params = ("m.is_monitored = true", []) if round_label is None else _round_condition(round_label)
     return await db.fetch(
-        f"""select m.id as matchup_id, m.start_time as kickoff, l.news_checked_at, l.odds_checked_at, l.odds_next_at
+        f"""select m.id as matchup_id, m.start_time as kickoff, l.news_checked_at, l.odds_checked_at, l.odds_next_at,
+                   l.forecast_checked_at, l.schedule_checked_at, l.context_checked_at
             from matchups m join bsd_event_links l on l.matchup_id = m.id
             where {cond} and m.start_time > now() and m.mjp_round_label is distinct from '__deleting__' order by m.start_time""", *params)
 

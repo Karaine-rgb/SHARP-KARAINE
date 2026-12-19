@@ -113,6 +113,24 @@ class BsdClient:
     async def event_lineups(self, event_id: int) -> dict:
         return await self.get(f"events/{int(event_id)}/lineups")
 
+    async def event_prediction(self, event_id: int) -> dict:
+        return await self.get(f"events/{int(event_id)}/prediction")
+
+    async def event_polymarket(self, event_id: int) -> dict | None:
+        """Polymarket prices; None when BSD has no market for the event (HTTP 404 - common outside the big leagues)."""
+        try:
+            return await self.get(f"events/{int(event_id)}/polymarket")
+        except BsdError as exc:
+            if "HTTP 404" in str(exc):
+                return None
+            raise
+
+    async def event_h2h(self, event_id: int) -> dict:
+        return await self.get(f"events/{int(event_id)}/h2h")
+
+    async def team_form(self, team_id: int, last: int = 5) -> dict:
+        return await self.get(f"teams/{int(team_id)}/form", {"last": int(last)})
+
     async def team_squad(self, team_id: int) -> dict:
         # unfiltered: BSD's optional played_within_days filter drops long-term injured players (checked live)
         return await self.get(f"teams/{int(team_id)}/squad")

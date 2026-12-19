@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from app import bsd_client, bsd_service
+from app import bsd_client, bsd_extra, bsd_service
 from app.bsd_budget import BudgetExceeded
 from app.bsd_client import BsdError, BsdNotConfigured
 from app.config import settings
@@ -41,6 +41,10 @@ class BsdJobs:
             steps.append(("news", lambda: bsd_service.refresh_news_round(None)))
         if settings.bsd_auto_odds:
             steps.append(("odds", lambda: bsd_service.fetch_odds_round(None)))
+        if settings.bsd_auto_odds:      # the forecast, Polymarket, schedule and context reads share the odds switch
+            steps.append(("forecasts", lambda: bsd_extra.refresh_forecasts_round(None)))
+            steps.append(("schedule", lambda: bsd_extra.check_schedule_round(None)))
+            steps.append(("context", lambda: bsd_extra.refresh_context_round(None)))
         for name, call in steps:
             try:
                 out[name] = await call()
@@ -51,8 +55,8 @@ class BsdJobs:
                 logger.warning("%s: %s", name, exc)
         for u in (out.get("results") or {}).get("updated", []):
             await manager.broadcast({"type": "match_update", "matchup_id": u["matchup_id"], "changed": True})
-        for key in ("refreshed", "fetched"):
-            for part in ("news", "odds"):
+        for key in ("refreshed", "fetched", "checked"):
+            for part in ("news", "odds", "forecasts", "schedule", "context"):
                 for f in (out.get(part) or {}).get(key, []):
                     await manager.broadcast({"type": "match_update", "matchup_id": f["matchup_id"], "changed": True})
         return out

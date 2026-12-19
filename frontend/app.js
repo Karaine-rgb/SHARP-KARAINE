@@ -300,6 +300,12 @@ function bsdTag(r) {
   return bsdStatus && bsdStatus.configured ? ` <span class="bsd-tag bsd-unlinked" title="Not linked to a BSD event yet">BSD?</span>` : "";
 }
 
+function bsdAlertTag(r) {
+  return r.bsd_alerts > 0
+    ? ` <span class="bsd-tag bsd-off-market" title="BSD reported a kickoff change or a postponement for this match - open it for details">schedule</span>`
+    : "";
+}
+
 function scoreTitle(r) {
   return r.score_source === "api" ? "Score filled in from BSD (type a new one to override)" : "";
 }
@@ -310,7 +316,7 @@ function summaryCells(r) {
   return [
     new Date(r.start_time).toLocaleString(),
     null, // countdown cell is updated by tickCountdowns()
-    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}${bsdTag(r)}`,
+    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}${bsdTag(r)}${bsdAlertTag(r)}`,
     escapeHtml(r.league_name || ""),
     steamChips(r.steam_moves),
     fmtPp(x2.home_pp !== undefined ? (Math.abs(x2.home_pp) >= Math.abs(x2.away_pp) ? x2.home_pp : x2.away_pp) : null),
@@ -739,6 +745,7 @@ document.getElementById("btn-bsd-refresh").onclick = async () => {
   if (currentDrilldownId) {
     renderNewsPanel(currentDrilldownId);
     renderOddsPanel(currentDrilldownId);
+    renderViewsPanel(currentDrilldownId);
   }
 };
 
@@ -878,6 +885,137 @@ async function renderOddsPanel(matchupId) {
   };
 }
 
+// ---- Market views: Pinnacle, BSD consensus, BSD model and Polymarket side by side
+const VIEW_NAMES = { pinnacle: "Pinnacle (reference)", consensus: "BSD bookmaker consensus", model: "BSD goals model", polymarket: "Polymarket" };
+
+function pp(v) {
+  return v === null || v === undefined ? "" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}`;
+}
+
+function renderViewsTable(d) {
+  const labels = ["Home", "Draw", "Away"];
+  const rows = d.sources
+    .map((s) => {
+      const isRef = s.name === "pinnacle";
+      const e = s.extra || {};
+      const bits = [];
+      if (e.margin_pct !== undefined && e.margin_pct !== null) bits.push(`margin ${e.margin_pct.toFixed(1)}%`);
+      if (e.xg_home != null && e.xg_away != null) bits.push(`xG ${e.xg_home.toFixed(2)}-${e.xg_away.toFixed(2)}`);
+      if (e.over25 != null) bits.push(`over 2.5: ${(e.over25 * 100).toFixed(0)}%`);
+      if (e.btts != null) bits.push(`BTTS ${(e.btts * 100).toFixed(0)}%`);
+      if (e.likely_score) bits.push(`likeliest ${escapeHtml(e.likely_score)}`);
+      if (e.liquidity != null) bits.push(`liquidity $${Math.round(e.liquidity).toLocaleString()}`);
+      if (e.volume_24h != null) bits.push(`24 h volume $${Math.round(e.volume_24h).toLocaleString()}`);
+      const off = s.off_market ? ' <span class="bsd-tag bsd-off-market" title="3 points or more away from Pinnacle on some outcome">off Pinnacle</span>' : "";
+      return `<tr class="${isRef ? "odds-ref" : s.off_market ? "odds-off" : ""}">
+        <td data-label="Source" class="odds-book">${VIEW_NAMES[s.name] || escapeHtml(s.name)}${off}<span class="odds-edge dim">${escapeHtml(bits.join(" · "))}</span></td>
+        ${s.probs.map((p, i) => `<td data-label="${labels[i]}" class="odds-num"><strong>${(p * 100).toFixed(1)}%</strong>${isRef ? "" : `<span class="odds-edge dim">${pp(s.delta_pp[i])} pts</span>`}</td>`).join("")}
+      </tr>`;
+    })
+    .join("");
+  return `<table class="odds-table"><thead><tr><th>View</th><th>Home</th><th>Draw</th><th>Away</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function renderFormLine(name, f) {
+  return f
+    ? `<li><strong>${escapeHtml(name)}</strong>: ${escapeHtml(f.form || "")} · ${f.won}W ${f.drawn}D ${f.lost}L · goals ${f.goals_for}-${f.goals_against} · ${f.points_per_match} pts/match <span class="dim">(last ${f.matches}, to ${escapeHtml(f.to)})</span></li>`
+    : "";
+}
+
+function renderContext(d, home, away) {
+  const c = d.context;
+  if (!c) return "";
+  const h = c.h2h;
+  const h2h = h
+    ? `<li><strong>Head-to-head</strong>: ${h.meetings} meetings, ${home} won ${h.home_wins}, drawn ${h.draws}, ${away} won ${h.away_wins}${h.avg_goals ? `, ${h.avg_goals.toFixed(1)} goals a match` : ""}
+        <span class="dim">(${h.recent.map((m) => `${escapeHtml(m.date)} ${escapeHtml(m.home || "")} ${escapeHtml(m.score || "")}`).join("; ")})</span></li>`
+    : "";
+  return `<ul class="views-context small">${renderFormLine(home, c.form_home)}${renderFormLine(away, c.form_away)}${h2h}</ul>`;
+}
+
+async function renderViewsPanel(matchupId) {
+  const sec = document.getElementById("dd-views");
+  if (!bsdStatus || !bsdStatus.configured) {
+    sec.classList.add("hidden");
+    return;
+  }
+  let d;
+  try {
+    d = await api(`/bsd/views?matchup_id=${matchupId}`);
+  } catch (err) {
+    sec.classList.add("hidden");
+    return;
+  }
+  if (currentDrilldownId !== matchupId) return;
+  const status = document.getElementById("views-status");
+  const body = document.getElementById("views-body");
+  const alertsEl = document.getElementById("views-alerts");
+  const btn = document.getElementById("views-refresh");
+  sec.classList.remove("hidden");
+  btn.disabled = !d.linked || bsdStatus.paused;
+  if (!d.linked) {
+    status.textContent = "";
+    alertsEl.innerHTML = "";
+    body.innerHTML = `<p class="dim small">Link this match to a BSD event first (see the BSD line under the title).</p>`;
+  } else {
+    const alerts = (d.alerts || []).filter((a) => a.kind !== "mismatch" || !(d.alerts || []).some((x) => x.kind === "kickoff"));
+    alertsEl.innerHTML = alerts
+      .map((a) => {
+        const detail = a.kind === "kickoff" ? ` (${fmtShort(a.old)} → ${fmtShort(a.new)})` : a.kind === "mismatch" ? ` (Pinnacle ${fmtShort(a.old)}, BSD ${fmtShort(a.new)})` : "";
+        return `<p class="views-alert small">⚠ ${escapeHtml(a.text)}${detail} <span class="dim">· noticed ${fmtShort(a.at)}</span></p>`;
+      })
+      .join("");
+    const info = d.sources.length > 1 ? "" : "Nothing from BSD stored yet beyond Pinnacle: they are read automatically for monitored matches, or press the button. ";
+    status.textContent = d.agreement && d.agreement.same_favourite !== null
+      ? d.agreement.same_favourite ? "All views name the same favourite." : "The views do not name the same favourite."
+      : "";
+    body.innerHTML = (info ? `<p class="dim small">${info}</p>` : "") + (d.sources.length ? renderViewsTable(d) : `<p class="dim small">No Pinnacle snapshot for this match yet.</p>`) +
+      renderContext(d, escapeHtml(d.home), escapeHtml(d.away));
+  }
+  btn.onclick = async () => {
+    btn.disabled = true;
+    status.textContent = "Fetching…";
+    try {
+      await bsdCall("/bsd/views/refresh", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      await loadBsdStatus();
+      await renderViewsPanel(matchupId);
+    } catch (err) {
+      status.textContent = `Could not refresh: ${err.message}`;
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---- Per-source scorecard: how Pinnacle, the BSD consensus, the BSD model and Polymarket did on settled matches
+async function loadSourcesScorecard() {
+  const body = document.getElementById("sc-sources-body");
+  let d;
+  try {
+    d = await api("/bsd/sources/scorecard");
+  } catch (err) {
+    body.innerHTML = `<p class="dim small">Not available (BSD not set up).</p>`;
+    return;
+  }
+  const cov = d.coverage;
+  const table = (c, title) =>
+    c.matches
+      ? `<p class="small"><strong>${title}</strong> · ${c.matches} settled match${c.matches === 1 ? "" : "es"}</p>
+         <table class="odds-table"><thead><tr><th>Source</th><th>Favourite right</th><th>Brier</th><th>Log-loss</th></tr></thead><tbody>${c.sources
+           .map((s) => `<tr><td data-label="Source" class="odds-book">${VIEW_NAMES[s.name] || escapeHtml(s.name)}</td>
+              <td data-label="Favourite right" class="odds-num">${s.favourite_right} / ${c.matches} (${Math.round(s.favourite_rate * 100)}%)</td>
+              <td data-label="Brier" class="odds-num">${s.brier.toFixed(3)}</td><td data-label="Log-loss" class="odds-num">${s.logloss.toFixed(3)}</td></tr>`)
+           .join("")}</tbody></table>`
+      : `<p class="dim small">${title}: no settled match is covered by all of these yet.</p>`;
+  body.innerHTML =
+    `<p class="small dim">${d.settled_linked} settled matches linked to BSD · with a stored pre-kickoff view: Pinnacle ${cov.pinnacle}, consensus ${cov.consensus}, model ${cov.model}, Polymarket ${cov.polymarket}</p>` +
+    table(d.compare.pinnacle_vs_bsd, "Pinnacle vs BSD consensus vs BSD model") +
+    table(d.compare.with_polymarket, "Same, only matches Polymarket also covers");
+}
+
+document.getElementById("sc-sources").addEventListener("toggle", (e) => {
+  if (e.target.open) loadSourcesScorecard();
+});
+
 // ---- Link panel in the match drill-down: shows the link and lets you pick or remove one by hand
 async function renderDdLink(matchupId) {
   const el = document.getElementById("dd-link");
@@ -900,6 +1038,7 @@ async function renderDdLink(matchupId) {
       await renderDdLink(matchupId);
       renderNewsPanel(matchupId);
       renderOddsPanel(matchupId);
+      renderViewsPanel(matchupId);
       loadSummary(true);
     };
   } else {
@@ -925,6 +1064,7 @@ async function renderDdLink(matchupId) {
               await renderDdLink(matchupId);
               renderNewsPanel(matchupId);
               renderOddsPanel(matchupId);
+              renderViewsPanel(matchupId);
               loadSummary(true);
             };
           });
@@ -1683,6 +1823,7 @@ async function openDrilldown(matchupId) {
   renderDdLink(matchupId);
   renderNewsPanel(matchupId);
   renderOddsPanel(matchupId);
+  renderViewsPanel(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
   tickCountdowns();

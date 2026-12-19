@@ -275,7 +275,7 @@ async def list_rounds():
 # Storage: see what is using the database and delete old rounds to free space
 # ---------------------------------------------------------------------------
 
-_DATA_TABLES = ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_odds_snapshots", "bsd_absences", "bsd_lineups")
+_DATA_TABLES = ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_odds_snapshots", "bsd_absences", "bsd_lineups", "bsd_forecasts", "bsd_alerts", "bsd_context")
 _SIZE_QUERY = "select pg_database_size(current_database())"
 
 
@@ -615,7 +615,8 @@ async def matches_summary(round_label: str | None = None):
         select
             m.id, m.pinnacle_matchup_id, m.home_team, m.away_team, m.league_name,
             m.start_time, m.mjp_round_label, m.is_monitored, m.home_score, m.away_score, m.score_source,
-            l.event_id as bsd_event_id, l.status as bsd_status, l.source as bsd_link_source
+            l.event_id as bsd_event_id, l.status as bsd_status, l.source as bsd_link_source,
+            (select count(*) from bsd_alerts a where a.matchup_id = m.id and a.kind in ('kickoff', 'status', 'missing')) as bsd_alerts
         from matchups m
         left join bsd_event_links l on l.matchup_id = m.id
         where {condition}

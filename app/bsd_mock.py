@@ -45,7 +45,7 @@ def handler(request: httpx.Request) -> httpx.Response:
         for e in rows:
             _SEEN[e["id"]] = e
         return ok({"count": len(rows), "next": None, "previous": None, "results": rows})
-    m = re.search(r"/events/(\d+)(?:/(odds|lineups))?/?$", path)
+    m = re.search(r"/events/(\d+)(?:/(odds|lineups|prediction|polymarket|h2h))?/?$", path)
     if m:
         eid, sub = int(m.group(1)), m.group(2)
         if sub == "odds":
@@ -55,6 +55,20 @@ def handler(request: httpx.Request) -> httpx.Response:
                                                   "over_15_goals": None, "over_35_goals": None, "under_15_goals": None, "under_35_goals": None,
                                                   "btts_yes": None, "btts_no": None},
                        "last_update_at": now, "last_change_at": now, "next_update_at": None, "update_interval_seconds": 3600, "update_reason": "mock"})
+        if sub == "prediction":
+            h = 44.0 + (eid % 7)
+            return ok({"id": eid, "updated_at": datetime.now(timezone.utc).isoformat(), "event": {"id": eid},
+                       "markets": {"match_result": {"prob_home": h, "prob_draw": 26.0, "prob_away": round(74.0 - h, 1), "predicted": "H"},
+                                   "expected_goals": {"home": 1.7, "away": 1.1}, "over_under": {"prob_over_25": 55.0}, "btts": {"prob_yes": 52.0},
+                                   "score": {"most_likely": "1-1"}}, "model": {"confidence": 0.5, "version": "mock"}})
+        if sub == "polymarket":
+            if eid % 3 == 0:
+                return httpx.Response(404, json={"error": True, "status": 404, "detail": "No Polymarket markets available for this event."})
+            return ok({"event_id": eid, "markets": {"1x2": {"home": 0.48, "draw": 0.27, "away": 0.26}, "over_under": {"over_25": 0.5}, "btts": {"yes": 0.5}},
+                       "liquidity": {"liquidity_clob": 1200.0, "volume_24hr": 40.0}})
+        if sub == "h2h":
+            return ok({"total_matches": 6, "home_wins": 3, "draws": 2, "away_wins": 1, "avg_total_goals": 2.7,
+                       "recent_matches": [{"home": "Mock Home FC", "away": "Mock Away", "date": "2026-03-01T15:00:00+00:00", "score": "2-1"}]})
         if sub == "lineups":
             return ok({"event_id": eid, "lineup_status": "predicted", "beta": True, "updated_at": datetime.now(timezone.utc).isoformat(),
                        "lineups": {"home": {"team_id": eid * 10 + 1, "team_name": "Home", "formation": "4-3-3", "confidence": 0.7,
@@ -66,6 +80,10 @@ def handler(request: httpx.Request) -> httpx.Response:
         if ev is None:
             return httpx.Response(404, json={"error": True, "status": 404, "detail": "Not found."})
         return ok(ev)
+    m = re.search(r"/teams/(\d+)/form/?$", path)
+    if m:
+        return ok({"team_id": int(m.group(1)), "from_date": "2026-11-20T15:00:00+00:00", "to_date": "2026-12-12T15:00:00+00:00",
+                   "overall": {"matches": 5, "won": 3, "drawn": 1, "lost": 1, "goals_for": 8, "goals_against": 4, "form": "WWDLW", "points_per_match": 2.0}})
     m = re.search(r"/teams/(\d+)/squad/?$", path)
     if m:
         tid = int(m.group(1))
