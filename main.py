@@ -10,8 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import db, round_delete
-from app.af_api import router as af_router
-from app.af_jobs import odds_job, results_job
+from app.bsd_api import router as bsd_router
+from app.bsd_jobs import jobs as bsd_jobs
 from app.api import router as api_router
 from app.poller import poller
 
@@ -26,18 +26,16 @@ async def lifespan(app: FastAPI):
     await db.ensure_schema()
     round_delete.start_purge()  # finish any deletion interrupted by a restart
     await poller.start()
-    await results_job.start()
-    await odds_job.start()
+    await bsd_jobs.start()
     yield
-    await odds_job.stop()
-    await results_job.stop()
+    await bsd_jobs.stop()
     await poller.stop()
     await db.close_pool()
 
 
 app = FastAPI(title="Sharp Karaine", lifespan=lifespan)
 app.include_router(api_router)
-app.include_router(af_router)
+app.include_router(bsd_router)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 

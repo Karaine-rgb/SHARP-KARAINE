@@ -2,19 +2,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app import af_link
-from app.af_fixtures import parse_fixture
+from app import name_match as af_link
+from app.bsd_events import parse_event
 
 KO = datetime(2026, 12, 19, 15, 0, tzinfo=timezone.utc)
 
 
-def fx(fid, home, away, kickoff=KO, country="Germany", league="Bundesliga", status="NS"):
-    return parse_fixture({
-        "fixture": {"id": fid, "date": kickoff.isoformat(), "status": {"short": status}},
-        "league": {"name": league, "country": country},
-        "teams": {"home": {"name": home}, "away": {"name": away}},
-        "goals": {"home": None, "away": None}, "score": {"fulltime": {"home": None, "away": None}},
-    })
+def fx(fid, home, away, kickoff=KO, country="Germany", league="Bundesliga", status="notstarted"):
+    ev = parse_event({"id": fid, "home_team": home, "away_team": away, "event_date": kickoff.isoformat(), "status": status})
+    ev["country"] = country
+    return ev
 
 
 @pytest.mark.parametrize("a,b", [
@@ -26,6 +23,8 @@ def fx(fid, home, away, kickoff=KO, country="Germany", league="Bundesliga", stat
     ("Union Berlin", "1. FC Union Berlin"),
     ("Club Atlético Unión de Santa Fe", "Union de Santa Fe"),
     ("Man Utd", "Manchester United"),
+    ("Liverpool", "Liverpool FC"),
+    ("Mainz 05", "1. FSV Mainz 05"),
 ])
 def test_same_club_different_spelling_scores_high(a, b):
     assert af_link.name_score(a, b) >= 0.8

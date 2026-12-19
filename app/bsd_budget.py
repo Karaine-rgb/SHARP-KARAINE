@@ -1,23 +1,22 @@
-"""Request budget for API-Football (free plan: 100 requests/day, 10/minute).
+"""Request budget for the BSD sports data API (https://sports.bzzoiro.com).
 
-Their terms: the daily quota resets at 00:00 UTC, unused requests are lost, and
-reaching the limit suspends the account for the rest of the day; breaking the
-per-minute limit is a breach that can get the account suspended. So this budget
-(a) counts every request attempt, persisted in a ledger table so a restart does
-not forget what was spent, (b) stops at a cap BELOW the plan limit, keeping a
-reserve, (c) spaces requests under a per-minute cap, and (d) trusts the API's own
-remaining-quota header when it is lower than our count (another tool may share
-the key). It never retries a request on its own.
+Free football access allows 7,500 requests per account per day (counted from 00:00 UTC) and, separately,
+a per-address burst limit of about 25 requests a second. The budget (a) counts every request in a ledger
+table so a restart does not forget what was spent, (b) stops at a cap below the daily quota, (c) spaces
+requests (default 300 a minute, far under the burst limit), (d) trusts BSD's own `RateLimit` response
+header when it reports fewer requests left than we counted, and (e) stops completely if the service says
+the account is suspended. It never retries a request on its own.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import re
 from collections import deque
 from datetime import datetime, timedelta, timezone
 
-logger = logging.getLogger("af_budget")
+logger = logging.getLogger("bsd_budget")
 
 
 class BudgetExceeded(Exception):
@@ -30,38 +29,44 @@ class DbStore:
     async def count_since(self, since: datetime) -> int:
         from app import db
 
-        return int(await db.fetchval("select count(*) from af_request_log where requested_at >= $1", since) or 0)
+        return int(await db.fetchval("select count(*) from bsd_request_log where requested_at >= $1", since) or 0)
 
-    async def log(self, endpoint, params, http_status, results, errors, remaining_day, limit_day) -> None:
+    async def log(self, endpoint, params, http_status, errors, remaining) -> None:
         from app import db
 
         await db.execute(
-            "insert into af_request_log (endpoint, params, http_status, results, errors, remaining_day, limit_day)"
-            " values ($1,$2,$3,$4,$5,$6,$7)",
-            endpoint, params, http_status, results, errors, remaining_day, limit_day,
+            "insert into bsd_request_log (endpoint, params, http_status, errors, remaining_day) values ($1,$2,$3,$4,$5)",
+            endpoint, params, http_status, errors, remaining,
         )
+
+    async def count_endpoint_since(self, like: str, since: datetime) -> int:
+        from app import db
+
+        return int(await db.fetchval("select count(*) from bsd_request_log where endpoint like $1 and requested_at >= $2", like, since) or 0)
 
     async def prune(self, older_than: datetime) -> None:
         from app import db
 
-        await db.execute("delete from af_request_log where requested_at < $1", older_than)
+        await db.execute("delete from bsd_request_log where requested_at < $1", older_than)
+
+
+_FIELD = re.compile(r'(?:^|;)\s*([a-z]+)=(\d+)')
 
 
 def quota_from_headers(headers) -> tuple[int | None, int | None]:
-    """(remaining today, daily limit) from the response headers, if present."""
+    """(remaining today, daily quota) from `RateLimit: "football";r=7213;t=52800` and
+    `RateLimit-Policy: "football";q=7500;w=86400`. Paid accounts get neither header (no quota)."""
     lower = {k.lower(): v for k, v in headers.items()}
 
-    def num(name):
-        try:
-            return int(lower[name])
-        except (KeyError, ValueError, TypeError):
-            return None
+    def field(header, name):
+        m = {k: int(v) for k, v in _FIELD.findall(lower.get(header, ""))}
+        return m.get(name)
 
-    return num("x-ratelimit-requests-remaining"), num("x-ratelimit-requests-limit")
+    return field("ratelimit", "r"), field("ratelimit-policy", "q")
 
 
 class RequestBudget:
-    def __init__(self, daily_cap: int, minute_cap: int, plan_limit: int = 100, store=None, now_fn=None, sleep_fn=None):
+    def __init__(self, daily_cap: int, minute_cap: int, plan_limit: int = 7500, store=None, now_fn=None, sleep_fn=None):
         self.daily_cap = daily_cap
         self.minute_cap = minute_cap
         self.plan_limit = plan_limit
@@ -72,9 +77,9 @@ class RequestBudget:
         self.used_today = 0
         self.api_remaining: int | None = None
         self._recent: deque[datetime] = deque()
-        self._blocked_until: datetime | None = None   # per-minute cool-off after an API rate-limit error
-        self._exhausted_day = None                     # the API told us the daily quota is gone
-        self.suspended: str | None = None              # the API told us the account is suspended: stop everything
+        self._blocked_until: datetime | None = None
+        self._exhausted_day = None
+        self.suspended: str | None = None
         self._lock: asyncio.Lock | None = None
 
     # ------------------------------------------------------------ state
@@ -121,7 +126,6 @@ class RequestBudget:
 
     # ------------------------------------------------------------ lifecycle
     async def load_today(self) -> None:
-        """Re-read today's spend from the ledger (call at startup)."""
         now = self._now()
         self._roll(now)
         midnight = datetime.combine(now.date(), datetime.min.time(), tzinfo=timezone.utc)
@@ -132,19 +136,15 @@ class RequestBudget:
             logger.exception("could not prune the request ledger")
 
     async def acquire(self) -> None:
-        """Reserve one request, waiting if the per-minute cap needs it; raises BudgetExceeded
-        when the daily budget is spent."""
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
             while True:
                 now = self._now()
                 if self.suspended:
-                    raise BudgetExceeded(f"API-Football says the account is suspended ({self.suspended}); no requests are sent until you resume")
+                    raise BudgetExceeded(f"BSD says the account is suspended ({self.suspended}); no requests are sent until you resume")
                 if self.remaining(now) <= 0:
-                    raise BudgetExceeded(
-                        f"API-Football daily budget used up ({self.used_today}/{self.daily_cap}); resets at 00:00 UTC"
-                    )
+                    raise BudgetExceeded(f"BSD daily budget used up ({self.used_today}/{self.daily_cap}); resets at 00:00 UTC")
                 wait = self.minute_wait(now)
                 if wait > 0:
                     await self._sleep(wait + 0.05)
@@ -153,32 +153,27 @@ class RequestBudget:
                 self.used_today += 1
                 return
 
-    async def record(self, endpoint: str, params, http_status, results, errors, remaining_day, limit_day) -> None:
+    async def record(self, endpoint: str, params, http_status, errors, remaining) -> None:
         self._roll(self._now())
-        if remaining_day is not None:
-            self.api_remaining = remaining_day
-        if limit_day:
-            self.plan_limit = limit_day
+        if remaining is not None:
+            self.api_remaining = remaining
         try:
-            await self.store.log(
-                endpoint, json.dumps(params, sort_keys=True, default=str) if params else None,
-                http_status, results, errors, remaining_day, limit_day,
-            )
+            await self.store.log(endpoint, json.dumps(params, sort_keys=True, default=str) if params else None, http_status, errors, remaining)
         except Exception:
             logger.exception("could not write the request ledger")
 
-    def note_api_error(self, errors) -> None:
-        """The API itself said we are over a limit: stop for the day (quota) or a minute (rate)."""
-        text = json.dumps(errors).lower() if errors else ""
+    def note_error(self, http_status: int | None, body_text: str, retry_after: float | None = None) -> None:
+        """React to the service refusing a request: daily quota gone (429 taster_exhausted), burst limit
+        (429 rate_limited), or a suspension."""
+        text = (body_text or "").lower()
         now = self._now()
         if "suspend" in text:
-            self.suspended = (json.dumps(errors) if not isinstance(errors, str) else errors)[:200]
-        elif "ratelimit" in text or "too many" in text:
-            self._blocked_until = now + timedelta(seconds=65)
-        elif "request" in text and ("limit" in text or "quota" in text or "reached" in text):
+            self.suspended = (body_text or "")[:200]
+        elif http_status == 429 and "taster_exhausted" in text:
             self._roll(now)
             self._exhausted_day = self._day
+        elif http_status == 429:
+            self._blocked_until = now + timedelta(seconds=max(1.0, retry_after or 1.0))
 
     def resume(self) -> None:
-        """Clear the suspension flag (after the account has been reinstated on their dashboard)."""
         self.suspended = None

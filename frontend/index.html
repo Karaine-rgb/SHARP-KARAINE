@@ -47,7 +47,7 @@
         <a id="btn-download-data" href="/api/export/match-snapshots.csv" class="btn" download>Download</a>
       </label>
       <button id="storage-banner" class="pill storage-pill" title="Database size vs the free-tier limit - click for details">DB …</button>
-      <button id="af-pill" class="pill af-pill hidden" title="API-Football requests used today (daily cap keeps a reserve under the free plan's 100)">AF …</button>
+      <button id="bsd-pill" class="pill bsd-pill hidden" title="BSD requests used today">BSD …</button>
       <button id="btn-storage" class="btn">Storage</button>
       <button id="btn-settings" class="btn">Settings</button>
     </div>
@@ -60,10 +60,10 @@
       <label>Round <select id="round-select"></select></label>
       <button id="btn-rename-round" class="btn btn-ghost">Rename round</button>
       <span id="round-status" class="pill pill-dim"></span>
-      <span id="af-tools" class="af-tools hidden">
-        <button id="btn-af-link" class="btn btn-ghost" title="Match this round's matches to API-Football fixtures">Link fixtures</button>
-        <button id="btn-af-scores" class="btn btn-ghost" title="Fetch final scores from API-Football for linked matches">Fetch scores</button>
-        <button id="btn-af-odds" class="btn btn-ghost" title="Fetch other bookmakers' odds from API-Football for linked matches that are due">Fetch odds</button>
+      <span id="bsd-tools" class="bsd-tools hidden">
+        <button id="btn-bsd-link" class="btn btn-ghost" title="Match this round's matches to BSD events">Link matches</button>
+        <button id="btn-bsd-scores" class="btn btn-ghost" title="Fetch final scores from BSD for linked matches">Fetch scores</button>
+        <button id="btn-bsd-refresh" class="btn btn-ghost" title="Refresh team news and consensus odds for linked matches that are due">Refresh news &amp; odds</button>
       </span>
     </div>
     <section id="scorecard" class="scorecard" aria-label="Signal scorecard">
@@ -192,7 +192,7 @@
       <div>
         <h2 id="dd-title">Match</h2>
         <div id="dd-countdown" class="countdown dim"></div>
-        <div id="dd-af" class="dd-af"></div>
+        <div id="dd-link" class="dd-link"></div>
       </div>
       <div>
         <button class="btn btn-primary" id="dd-force-poll">Force Poll</button>
@@ -204,14 +204,21 @@
 
     <section id="dd-cards" class="cards"></section>
 
+    <section id="dd-news" class="news-section hidden">
+      <h3>Team news <span class="pill-experimental">BSD</span></h3>
+      <p class="dim small">Who is out (injured, doubtful, suspended) at each club, from BSD's squad data, and the lineups once they exist.
+        The squad list is the club's current state, not specific to this match. Descriptive only.</p>
+      <div class="odds-head"><span id="news-status" class="small dim"></span> <button id="news-refresh" class="btn btn-ghost btn-sm">Refresh news (3 requests)</button></div>
+      <div id="news-body"></div>
+    </section>
+
     <section id="dd-odds" class="odds-section hidden">
-      <h3>Other bookmakers <span class="pill-experimental">API-Football</span></h3>
+      <h3>Market consensus vs Pinnacle <span class="pill-experimental">BSD</span></h3>
       <p class="dim small">
-        1X2 prices from other bookmakers next to Pinnacle's fair price. API-Football refreshes its odds only
-        about every 3 hours, so each bookmaker is compared with Pinnacle as it stood at the time of that
-        update, not with Pinnacle's latest price. "Edge" is the bookmaker's price times Pinnacle's fair
-        probability minus 1: positive means it pays more than Pinnacle's own fair price. Descriptive only;
-        it has not been shown to predict results.
+        BSD's free tier gives one consensus price across the bookmakers it collects (it does not name them). Its prices are
+        refreshed on its own schedule, so the consensus is compared with Pinnacle as it stood when the consensus last changed,
+        not with Pinnacle's latest price. "Edge" is the consensus price times Pinnacle's fair probability minus 1: positive
+        means the consensus pays more than Pinnacle's own fair price. Descriptive only; it has not been shown to predict results.
       </p>
       <div class="odds-head"><span id="odds-status" class="small dim"></span> <button id="odds-fetch" class="btn btn-ghost btn-sm">Fetch odds now (1 request)</button></div>
       <div id="odds-body"></div>

@@ -1,4 +1,4 @@
-"""Matching a Pinnacle match to an API-Football fixture by team names and kickoff time.
+"""Matching a Pinnacle match to a data-provider event by team names and kickoff time.
 
 The names rarely agree exactly ("Panathinaikos FC" / "Panathinaikos", "FC Koln" / "1. FC Köln"),
 so names are normalised and compared fuzzily. A match is linked automatically only when it is

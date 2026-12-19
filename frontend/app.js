@@ -291,17 +291,17 @@ function steamChips(moves) {
     .join("");
 }
 
-// Small tag on a match row: linked to an API-Football fixture (and how), or not yet linked.
-function afTag(r) {
-  if (r.af_fixture_id) {
-    const how = r.af_link_source === "manual" ? "linked by hand" : "linked automatically";
-    return ` <span class="af-tag af-linked" title="API-Football fixture ${r.af_fixture_id} (${how})${r.af_status ? `, status ${r.af_status}` : ""}">AF</span>`;
+// Small tag on a match row: linked to a BSD event (and how), or not yet linked.
+function bsdTag(r) {
+  if (r.bsd_event_id) {
+    const how = r.bsd_link_source === "manual" ? "linked by hand" : "linked automatically";
+    return ` <span class="bsd-tag bsd-linked" title="BSD event ${r.bsd_event_id} (${how})${r.bsd_status ? `, status ${r.bsd_status}` : ""}">BSD</span>`;
   }
-  return afStatus && afStatus.configured ? ` <span class="af-tag af-unlinked" title="Not linked to an API-Football fixture yet">AF?</span>` : "";
+  return bsdStatus && bsdStatus.configured ? ` <span class="bsd-tag bsd-unlinked" title="Not linked to a BSD event yet">BSD?</span>` : "";
 }
 
 function scoreTitle(r) {
-  return r.score_source === "api" ? "Score filled in from API-Football (type a new one to override)" : "";
+  return r.score_source === "api" ? "Score filled in from BSD (type a new one to override)" : "";
 }
 
 function summaryCells(r) {
@@ -310,7 +310,7 @@ function summaryCells(r) {
   return [
     new Date(r.start_time).toLocaleString(),
     null, // countdown cell is updated by tickCountdowns()
-    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}${afTag(r)}`,
+    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}${bsdTag(r)}`,
     escapeHtml(r.league_name || ""),
     steamChips(r.steam_moves),
     fmtPp(x2.home_pp !== undefined ? (Math.abs(x2.home_pp) >= Math.abs(x2.away_pp) ? x2.home_pp : x2.away_pp) : null),
@@ -573,80 +573,79 @@ document.getElementById("btn-settings-save").onclick = async () => {
 };
 
 // ---------------------------------------------------------------------------
-// API-Football: request budget, linking matches to fixtures, automatic scores
+// BSD sports data: request budget, linking matches to events, automatic scores, team news, consensus odds
 // ---------------------------------------------------------------------------
 
-let afStatus = null;
+let bsdStatus = null;
 
-async function loadAfStatus() {
+async function loadBsdStatus() {
   try {
-    afStatus = await api("/apifootball/status");
+    bsdStatus = await api("/bsd/status");
   } catch (err) {
-    afStatus = null;
+    bsdStatus = null;
   }
-  renderAfStatus();
+  renderBsdStatus();
 }
 
-function renderAfStatus() {
-  const pill = document.getElementById("af-pill");
-  const tools = document.getElementById("af-tools");
-  if (!afStatus) {
+function renderBsdStatus() {
+  const pill = document.getElementById("bsd-pill");
+  const tools = document.getElementById("bsd-tools");
+  if (!bsdStatus) {
     pill.classList.add("hidden");
     tools.classList.add("hidden");
     return;
   }
   pill.classList.remove("hidden");
   tools.classList.remove("hidden");
-  const s = afStatus;
-  let cls = "af-ok", text = `AF ${s.used_today}/${s.daily_cap}`;
+  const s = bsdStatus;
+  let cls = "bsd-ok", text = `BSD ${s.used_today.toLocaleString()}/${s.daily_cap.toLocaleString()}`;
   if (!s.configured) {
-    cls = "af-off";
-    text = "AF off";
+    cls = "bsd-off";
+    text = "BSD off";
   } else if (s.suspended) {
-    cls = "af-paused";
-    text = "AF suspended";
+    cls = "bsd-paused";
+    text = "BSD suspended";
   } else if (s.paused) {
-    cls = "af-paused";
-    text = `AF ${s.used_today}/${s.daily_cap} · paused`;
-  } else if (s.remaining <= Math.max(5, s.daily_cap * 0.15)) {
-    cls = "af-low";
+    cls = "bsd-paused";
+    text += " · paused";
+  } else if (s.remaining <= s.daily_cap * 0.1) {
+    cls = "bsd-low";
   }
-  pill.className = `pill af-pill ${cls}`;
+  pill.className = `pill bsd-pill ${cls}`;
   pill.textContent = text + (s.mock ? " · mock" : "");
   pill.title = s.configured
-    ? `API-Football: ${s.used_today} of ${s.daily_cap} requests used today (the plan allows ${s.plan_limit}; the rest is a reserve). ${s.remaining} left. Resets at 00:00 UTC.${s.paused ? " Paused until then." : ""}`
-    : "API-Football is off: set API_FOOTBALL_KEY on the server.";
-  document.getElementById("btn-af-link").disabled = !s.configured || s.paused;
-  document.getElementById("btn-af-scores").disabled = !s.configured || s.paused;
-  document.getElementById("btn-af-odds").disabled = !s.configured || s.paused;
+    ? `BSD: ${s.used_today} of ${s.daily_cap} requests used today (the free plan allows ${s.plan_limit}; the rest is a reserve). ${s.remaining} left. Resets at 00:00 UTC.`
+    : "BSD is off: set BSD_API_TOKEN on the server.";
+  const off = !s.configured || s.paused;
+  ["btn-bsd-link", "btn-bsd-scores", "btn-bsd-refresh"].forEach((id) => (document.getElementById(id).disabled = off));
 }
 
-document.getElementById("af-pill").onclick = async () => {
-  if (!afStatus) return;
-  if (afStatus.suspended) {
+document.getElementById("bsd-pill").onclick = async () => {
+  if (!bsdStatus) return;
+  if (bsdStatus.suspended) {
     const resume = await askYesNo(
-      "API-Football account suspended",
-      `API-Football refused a request: ${afStatus.suspended_message}\nNo requests are sent while this is set, so a suspended account is not hit again.\nResolve it on dashboard.api-football.com first. Press Resume only after the account has been reinstated; the next request will show whether it is.`,
+      "BSD account suspended",
+      `BSD refused a request: ${bsdStatus.suspended_message}\nNo requests are sent while this is set.\nSort it out with BSD (sports@bzzoiro.com) first. Press Resume only after the account is reinstated; the next request shows whether it is.`,
       "Resume",
       "Close"
     );
     if (resume) {
-      await afCall("/apifootball/resume", { method: "POST" });
-      await loadAfStatus();
+      await bsdCall("/bsd/resume", { method: "POST" });
+      await loadBsdStatus();
     }
     return;
   }
   askYesNo(
-    "API-Football requests",
-    afStatus.configured
-      ? `Used today: ${afStatus.used_today} of ${afStatus.daily_cap} (the free plan allows ${afStatus.plan_limit}; the difference is a reserve so the account is never suspended).\nLeft today: ${afStatus.remaining}.\nResets at 00:00 UTC.\nAutomatic scores: ${afStatus.auto_results ? "on (about once an hour, only for linked matches that should have finished)" : "off"}.\nAutomatic odds: ${afStatus.auto_odds ? `on (monitored matches, nearest kickoff first, at most ${afStatus.odds_daily_budget} requests a day; ${afStatus.odds_used_today ?? "?"} used today)` : "off"}.`
-      : "No API_FOOTBALL_KEY is set on the server, so API-Football is switched off.",
+    "BSD requests",
+    bsdStatus.configured
+      ? `Used today: ${bsdStatus.used_today} of ${bsdStatus.daily_cap} (the free plan allows ${bsdStatus.plan_limit}; the difference is a reserve).\nLeft today: ${bsdStatus.remaining}. Resets at 00:00 UTC.\nAutomatic: scores ${bsdStatus.auto_results ? "on" : "off"}, team news ${bsdStatus.auto_news ? "on" : "off"}, consensus odds ${bsdStatus.auto_odds ? "on" : "off"} (about every 20 minutes, only for linked matches).`
+      : "No BSD_API_TOKEN is set on the server, so BSD is switched off.",
     "OK",
     null
   );
 };
 
-async function afCall(path, options) {
+async function bsdCall(path, options) {
   const res = await fetch(`${API}${path}`, options && { headers: { "Content-Type": "application/json" }, ...options });
   let body = null;
   try {
@@ -658,68 +657,58 @@ async function afCall(path, options) {
   return body;
 }
 
-document.getElementById("btn-af-link").onclick = async () => {
+document.getElementById("btn-bsd-link").onclick = async () => {
   if (!currentRound) return;
   try {
-    const plan = await afCall(`/apifootball/link/plan?round_label=${encodeURIComponent(currentRound)}`);
-    const laterNote = plan.later
-      ? `${plan.later} match${plan.later === 1 ? " is" : "es are"} too far away for the free plan, which only looks up fixtures from yesterday to tomorrow. Link ${plan.later === 1 ? "it" : "those"} from ${plan.later_from}.`
-      : "";
+    const plan = await bsdCall(`/bsd/link/plan?round_label=${encodeURIComponent(currentRound)}`);
     if (!plan.unlinked) {
-      await askYesNo("Link fixtures", "Every match in this round is already linked to an API-Football fixture.", "OK", null);
-      return;
-    }
-    if (!plan.linkable) {
-      await askYesNo("Link fixtures", laterNote, "OK", null);
+      await askYesNo("Link matches", "Every match in this round is already linked to a BSD event.", "OK", null);
       return;
     }
     if (!plan.affordable) {
-      await askYesNo("Link fixtures", `This needs ${plan.requests_needed} request(s) but only ${plan.budget_remaining} are left today. Try again after 00:00 UTC.`, "OK", null);
+      await askYesNo("Link matches", `This needs about ${plan.requests_needed} requests but only ${plan.budget_remaining} are left today. Try again after 00:00 UTC.`, "OK", null);
       return;
     }
     const ok = await askYesNo(
-      "Link fixtures",
-      `Match ${plan.linkable} match${plan.linkable === 1 ? "" : "es"} to API-Football fixtures.\nThis looks up ${plan.dates.length} match day${plan.dates.length === 1 ? "" : "s"} and uses ${plan.requests_needed} of your daily requests (${plan.budget_remaining} left today).` + (laterNote ? `\n\n${laterNote}` : ""),
+      "Link matches",
+      `Match ${plan.unlinked} unlinked match${plan.unlinked === 1 ? "" : "es"} to BSD events by team names and kickoff.\nThis reads ${plan.dates.length} match day${plan.dates.length === 1 ? "" : "s"} (about ${plan.requests_needed} requests; ${plan.budget_remaining} left today).`,
       "Link"
     );
     if (!ok) return;
-    const rep = await afCall("/apifootball/link/auto", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const rep = await bsdCall("/bsd/link/auto", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
     const lines = [`Linked ${rep.linked.length}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
     if (rep.needs_manual.length) {
-      lines.push("", `${rep.needs_manual.length} need a manual choice (open the match and use "Find fixture"):`);
+      lines.push("", `${rep.needs_manual.length} need a manual choice (open the match and use "Find event"):`);
       rep.needs_manual.forEach((m) => lines.push(`• ${m.home} v ${m.away} - ${m.why}`));
     }
-    if (rep.later && rep.later.length) lines.push("", `${rep.later.length} too far away to look up yet (from ${rep.later[0].link_from} for the first).`);
     if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
-    await askYesNo("Link fixtures", lines.join("\n"), "OK", null);
+    await askYesNo("Link matches", lines.join("\n"), "OK", null);
   } catch (err) {
-    await askYesNo("Link fixtures", `Could not link: ${err.message}`, "OK", null);
+    await askYesNo("Link matches", `Could not link: ${err.message}`, "OK", null);
   }
-  await loadAfStatus();
+  await loadBsdStatus();
   loadSummary(true);
 };
 
-document.getElementById("btn-af-scores").onclick = async () => {
+document.getElementById("btn-bsd-scores").onclick = async () => {
   if (!currentRound) return;
   try {
-    const plan = await afCall(`/apifootball/results/plan?round_label=${encodeURIComponent(currentRound)}`);
+    const plan = await bsdCall(`/bsd/results/plan?round_label=${encodeURIComponent(currentRound)}`);
     if (!plan.due) {
       await askYesNo("Fetch scores", "Nothing to fetch: every linked match that should have finished already has a score (or none are linked yet).", "OK", null);
       return;
     }
     const ok = await askYesNo(
       "Fetch scores",
-      `${plan.due} linked match${plan.due === 1 ? "" : "es"} should have finished.\n` +
-        (plan.one_per_match ? `The free plan needs 1 request per match, so this uses ${plan.requests_needed} of your daily requests` : `This uses ${plan.requests_needed} of your daily requests`) +
-        ` (${plan.budget_remaining} left today)` + (plan.minutes > 1 ? `, and takes about ${plan.minutes} minutes because of the per-minute limit.` : ".") +
-        "\nScores you typed yourself are never overwritten.",
+      `${plan.due} linked match${plan.due === 1 ? "" : "es"} should have finished.\nThis uses ${plan.requests_needed} request${plan.requests_needed === 1 ? "" : "s"} (1 per match; ${plan.budget_remaining} left today).\nScores you typed yourself are never overwritten.`,
       "Fetch"
     );
     if (!ok) return;
-    const rep = await afCall("/apifootball/results/fetch", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const rep = await bsdCall("/bsd/results/fetch", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
     const lines = [`Checked ${rep.checked}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
     if (rep.updated.length) lines.push("", `Filled in ${rep.updated.length}:`, ...rep.updated.map((u) => `• ${u.match}  ${u.score}`));
-    if (rep.conflicts.length) lines.push("", "Differs from what you typed (yours kept):", ...rep.conflicts.map((c) => `• ${c.match}  you ${c.typed}, API ${c.api}`));
+    if (rep.conflicts.length) lines.push("", "Differs from what you typed (yours kept):", ...rep.conflicts.map((c) => `• ${c.match}  you ${c.typed}, BSD ${c.api}`));
+    if (rep.extra_time.length) lines.push("", "Went to extra time - type the 90-minute score yourself:", ...rep.extra_time.map((x) => `• ${x.match} [${x.status}]`));
     if (rep.not_finished.length) lines.push("", `Not finished yet (${rep.not_finished.length}): ` + rep.not_finished.map((n) => `${n.match} [${n.status}]`).join(", "));
     if (rep.void.length) lines.push("", "Postponed or cancelled: " + rep.void.map((n) => `${n.match} [${n.status}]`).join(", "));
     if (rep.left_for_later) lines.push("", `${rep.left_for_later} not checked this time - press Fetch scores again.`);
@@ -728,48 +717,131 @@ document.getElementById("btn-af-scores").onclick = async () => {
   } catch (err) {
     await askYesNo("Fetch scores", `Could not fetch scores: ${err.message}`, "OK", null);
   }
-  await loadAfStatus();
+  await loadBsdStatus();
   loadSummary(true);
 };
 
-// Other bookmakers' 1X2 odds (API-Football) in the match drill-down, and the round-level fetch.
-function oddsCell(r, i) {
-  const odd = r.odds[i].toFixed(2);
-  const edge = r.value_pct && r.value_pct[i] !== null ? r.value_pct[i] : null;
-  const edgeHtml = edge === null ? "" : `<span class="odds-edge ${edge >= 0 ? "pos" : "neg"}">${edge >= 0 ? "+" : ""}${edge.toFixed(1)}%</span>`;
-  return `<td data-label="${["Home", "Draw", "Away"][i]}" class="odds-num${r.best[i] ? " odds-best" : ""}"><strong>${odd}</strong>${edgeHtml}</td>`;
+document.getElementById("btn-bsd-refresh").onclick = async () => {
+  if (!currentRound) return;
+  try {
+    const rep = await bsdCall("/bsd/refresh-round", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const lines = [
+      `Team news refreshed for ${rep.news.refreshed.length} match${rep.news.refreshed.length === 1 ? "" : "es"}, consensus odds for ${rep.odds.fetched.length}.`,
+      `Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}. Matches refreshed recently, or already kicked off, are skipped.`,
+    ];
+    const errs = [...rep.news.errors, ...rep.odds.errors];
+    if (errs.length) lines.push("", ...errs.map((e) => `Problem: ${e}`));
+    await askYesNo("Refresh news & odds", lines.join("\n"), "OK", null);
+  } catch (err) {
+    await askYesNo("Refresh news & odds", `Could not refresh: ${err.message}`, "OK", null);
+  }
+  await loadBsdStatus();
+  if (currentDrilldownId) {
+    renderNewsPanel(currentDrilldownId);
+    renderOddsPanel(currentDrilldownId);
+  }
+};
+
+const fmtShort = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+// ---- Team news in the match drill-down: who is out, and the lineups
+function absenceItem(a) {
+  const when = a.expected_return ? `back about ${new Date(a.expected_return).toLocaleDateString([], { month: "short", day: "numeric" })}` : "no return date";
+  return `<li class="news-item"><strong>${escapeHtml(a.name)}</strong> <span class="dim small">${escapeHtml(a.position || "")}</span>
+    <span class="news-status news-${a.availability}">${a.availability}</span>
+    <span class="small">${escapeHtml(a.injury_type || "no reason given")} · ${when}</span>
+    <span class="small dim">first seen ${fmtShort(a.first_seen)}</span>${a.new_since_first_check ? ' <span class="bsd-tag bsd-new" title="Not on the list when this match was first checked">new</span>' : ""}</li>`;
 }
 
-function oddsMove(r) {
-  if (!r.move_pp) return `<span class="dim">first snapshot</span>`;
-  return r.move_pp.map((v, i) => `${"HDA"[i]} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}`).join(" · ") + " pp";
+function lineupSide(label, side) {
+  if (!side) return `<div class="news-col"><h4>${escapeHtml(label)}</h4><p class="dim small">No lineup yet.</p></div>`;
+  const first = side.starters.map((p) => `${p.number != null ? p.number + " " : ""}${escapeHtml(p.name)}`).join(", ");
+  return `<div class="news-col"><h4>${escapeHtml(label)} <span class="dim small">${escapeHtml(side.formation || "")}</span></h4><p class="small">${first || "-"}</p></div>`;
 }
 
-function renderOddsTable(d) {
-  const rows = d.bookmakers.map(
-    (r) => `<tr class="${r.off_market ? "odds-off" : ""}">
-      <td data-label="Bookmaker" class="odds-book">${escapeHtml(r.bookmaker)}${r.off_market ? ' <span class="af-tag af-off-market" title="Its fair probability is 3 points or more away from Pinnacle\'s on some outcome">off-market</span>' : ""}</td>
-      ${oddsCell(r, 0)}${oddsCell(r, 1)}${oddsCell(r, 2)}
-      <td data-label="Margin" class="odds-num">${r.margin_pct.toFixed(1)}%</td>
-      <td data-label="Fair move" class="odds-move small">${oddsMove(r)}</td></tr>`
-  );
-  const ref = d.pinnacle
-    ? `<tr class="odds-ref"><td data-label="Bookmaker" class="odds-book">Pinnacle${d.pinnacle_is_same_time ? " (at the time of the update)" : " (latest; none earlier)"}</td>
-        ${d.pinnacle.odds.map((o, i) => `<td data-label="${["Home", "Draw", "Away"][i]}" class="odds-num"><strong>${o.toFixed(2)}</strong><span class="odds-edge dim">fair ${(d.pinnacle.fair[i] * 100).toFixed(1)}%</span></td>`).join("")}
-        <td data-label="Margin" class="odds-num">${d.pinnacle.margin_pct.toFixed(1)}%</td><td data-label="Fair move" class="small dim">${new Date(d.pinnacle.captured_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td></tr>`
-    : `<tr class="odds-ref"><td colspan="6" class="dim">No Pinnacle snapshot for this match to compare with.</td></tr>`;
-  return `<table class="odds-table"><thead><tr><th>Bookmaker</th><th>Home</th><th>Draw</th><th>Away</th><th>Margin</th><th>Fair move since first</th></tr></thead><tbody>${ref}${rows.join("")}</tbody></table>`;
-}
-
-async function renderOddsPanel(matchupId) {
-  const sec = document.getElementById("dd-odds");
-  if (!afStatus || !afStatus.configured) {
+async function renderNewsPanel(matchupId) {
+  const sec = document.getElementById("dd-news");
+  if (!bsdStatus || !bsdStatus.configured) {
     sec.classList.add("hidden");
     return;
   }
   let d;
   try {
-    d = await api(`/apifootball/odds?matchup_id=${matchupId}`);
+    d = await api(`/bsd/news?matchup_id=${matchupId}`);
+  } catch (err) {
+    sec.classList.add("hidden");
+    return;
+  }
+  if (currentDrilldownId !== matchupId) return;
+  sec.classList.remove("hidden");
+  const status = document.getElementById("news-status");
+  const body = document.getElementById("news-body");
+  const btn = document.getElementById("news-refresh");
+  btn.disabled = !d.linked || bsdStatus.paused;
+  if (!d.linked) {
+    status.textContent = "";
+    body.innerHTML = `<p class="dim small">Link this match to a BSD event first (see the BSD line under the title).</p>`;
+  } else if (!d.checked_at) {
+    status.textContent = "";
+    body.innerHTML = `<p class="dim small">Not read yet. Team news is fetched automatically for monitored matches, or press the button (3 requests).</p>`;
+  } else {
+    status.textContent = `Checked ${fmtShort(d.checked_at)}`;
+    const side = (label, list, back) =>
+      `<div class="news-col"><h4>${escapeHtml(label)} <span class="dim small">${list.length} out${back ? ` · ${back} back since first check` : ""}</span></h4>` +
+      (list.length ? `<ul class="news-list">${list.map(absenceItem).join("")}</ul>` : `<p class="dim small">Nobody listed as out.</p>`) + `</div>`;
+    const lu = d.lineups;
+    const luHtml = lu
+      ? `<div class="news-lineups"><h4>Lineups <span class="bsd-tag ${lu.status === "confirmed" ? "bsd-linked" : "bsd-unlinked"}">${lu.status}</span>${lu.updated_at ? ` <span class="dim small">${fmtShort(lu.updated_at)}</span>` : ""}</h4>` +
+        (lu.status === "unavailable" ? `<p class="dim small">No lineup published or predicted yet.</p>` : `<div class="news-cols">${lineupSide(d.home, lu.home)}${lineupSide(d.away, lu.away)}</div>`) +
+        (lu.status === "predicted" ? `<p class="dim small">Predicted by BSD's model, not official.</p>` : "") + `</div>`
+      : "";
+    body.innerHTML = `<div class="news-cols">${side(d.home, d.absences.home, d.returned_since.home)}${side(d.away, d.absences.away, d.returned_since.away)}</div>${luHtml}
+      <p class="dim small">"First seen" is when this tool first noticed the absence, not when it happened. Absences already listed at the first check are not marked new.</p>`;
+  }
+  btn.onclick = async () => {
+    btn.disabled = true;
+    status.textContent = "Fetching…";
+    try {
+      await bsdCall("/bsd/news/refresh", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      await loadBsdStatus();
+      await renderNewsPanel(matchupId);
+    } catch (err) {
+      status.textContent = `Could not fetch team news: ${err.message}`;
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---- Consensus odds vs Pinnacle in the match drill-down
+function renderOddsTable(d) {
+  const labels = ["Home", "Draw", "Away"];
+  const pin = d.pinnacle;
+  const cell = (label, odd, sub) => `<td data-label="${label}" class="odds-num"><strong>${odd.toFixed(2)}</strong><span class="odds-edge dim">${sub}</span></td>`;
+  const pinRow = pin
+    ? `<tr class="odds-ref"><td data-label="Source" class="odds-book">Pinnacle ${d.pinnacle_is_same_time ? "(when the consensus last changed)" : "(latest; none earlier)"}</td>
+        ${pin.odds.map((o, i) => cell(labels[i], o, `fair ${(pin.fair[i] * 100).toFixed(1)}%`)).join("")}
+        <td data-label="Margin" class="odds-num">${pin.margin_pct.toFixed(1)}%</td></tr>`
+    : `<tr class="odds-ref"><td colspan="5" class="dim">No Pinnacle snapshot for this match to compare with.</td></tr>`;
+  const edge = (i) => (d.value_pct && d.value_pct[i] !== null ? `<span class="odds-edge ${d.value_pct[i] >= 0 ? "pos" : "neg"}">${d.value_pct[i] >= 0 ? "+" : ""}${d.value_pct[i].toFixed(1)}%</span>` : "");
+  const consRow = `<tr class="${d.off_market ? "odds-off" : ""}"><td data-label="Source" class="odds-book">BSD consensus${d.off_market ? ' <span class="bsd-tag bsd-off-market" title="Its fair probability is 3 points or more away from Pinnacle\'s on some outcome">off-market</span>' : ""}</td>
+      ${d.odds.map((o, i) => `<td data-label="${labels[i]}" class="odds-num"><strong>${o.toFixed(2)}</strong><span class="odds-edge dim">fair ${(d.fair[i] * 100).toFixed(1)}%</span>${edge(i)}</td>`).join("")}
+      <td data-label="Margin" class="odds-num">${d.margin_pct.toFixed(1)}%</td></tr>`;
+  const deltaRow = d.delta_pp && d.delta_pp[0] !== null
+    ? `<tr><td data-label="Source" class="odds-book dim">Consensus minus Pinnacle (fair, points)</td>${d.delta_pp.map((v, i) => `<td data-label="${labels[i]}" class="odds-num">${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}</td>`).join("")}<td></td></tr>`
+    : "";
+  const moveRow = d.move_pp ? `<tr><td data-label="Source" class="odds-book dim">Consensus fair move since first snapshot (points)</td>${d.move_pp.map((v, i) => `<td data-label="${labels[i]}" class="odds-num">${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}</td>`).join("")}<td></td></tr>` : "";
+  return `<table class="odds-table"><thead><tr><th>Source</th><th>Home</th><th>Draw</th><th>Away</th><th>Margin</th></tr></thead><tbody>${pinRow}${consRow}${deltaRow}${moveRow}</tbody></table>`;
+}
+
+async function renderOddsPanel(matchupId) {
+  const sec = document.getElementById("dd-odds");
+  if (!bsdStatus || !bsdStatus.configured) {
+    sec.classList.add("hidden");
+    return;
+  }
+  let d;
+  try {
+    d = await api(`/bsd/odds?matchup_id=${matchupId}`);
   } catch (err) {
     sec.classList.add("hidden");
     return;
@@ -779,26 +851,26 @@ async function renderOddsPanel(matchupId) {
   const body = document.getElementById("odds-body");
   const btn = document.getElementById("odds-fetch");
   sec.classList.remove("hidden");
-  btn.disabled = !d.linked || afStatus.paused;
+  btn.disabled = !d.linked || bsdStatus.paused;
   if (!d.linked) {
     status.textContent = "";
-    body.innerHTML = `<p class="dim small">Link this match to an API-Football fixture first (see the AF line under the title).</p>`;
-  } else if (!d.bookmakers.length) {
+    body.innerHTML = `<p class="dim small">Link this match to a BSD event first (see the BSD line under the title).</p>`;
+  } else if (!d.priced) {
     status.textContent = "";
-    body.innerHTML = `<p class="dim small">No odds stored yet for this match. They are fetched automatically for monitored matches, or press the button (1 request).</p>`;
+    body.innerHTML = `<p class="dim small">No consensus odds stored yet (BSD may not price this match yet). They are read automatically for monitored matches, or press the button (1 request).</p>`;
   } else {
-    const upd = d.af_update ? new Date(d.af_update).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "unknown";
-    status.textContent = `API-Football update: ${upd} (${d.age_hours.toFixed(1)} h ago) · ${d.bookmakers.length} bookmakers · best prices ${d.summary.best_odds.map((o, i) => `${"HDA"[i]} ${o.toFixed(2)} ${escapeHtml(d.summary.best_books[i] || "")}`).join(", ")}`;
+    status.textContent = `Prices last changed ${fmtShort(d.last_change_at)} (${d.age_hours.toFixed(1)} h ago)${d.next_update_at ? `, next refresh due ${fmtShort(d.next_update_at)}` : ""} · ${d.snapshots} snapshot${d.snapshots === 1 ? "" : "s"}` +
+      (d.over25 && d.under25 ? ` · over/under 2.5: ${d.over25.toFixed(2)} / ${d.under25.toFixed(2)}` : "");
     body.innerHTML = renderOddsTable(d);
   }
   btn.onclick = async () => {
     btn.disabled = true;
     status.textContent = "Fetching…";
     try {
-      const out = await afCall("/apifootball/odds/fetch", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
-      await loadAfStatus();
+      const out = await bsdCall("/bsd/odds/fetch", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      await loadBsdStatus();
       await renderOddsPanel(matchupId);
-      if (!out.bookmakers) status.textContent = "API-Football returned no 1X2 odds for this fixture.";
+      if (!out.priced) status.textContent = "BSD has no 1X2 consensus for this match yet.";
     } catch (err) {
       status.textContent = `Could not fetch odds: ${err.message}`;
       btn.disabled = false;
@@ -806,89 +878,61 @@ async function renderOddsPanel(matchupId) {
   };
 }
 
-document.getElementById("btn-af-odds").onclick = async () => {
-  if (!currentRound) return;
-  try {
-    const plan = await afCall(`/apifootball/odds/plan?round_label=${encodeURIComponent(currentRound)}`);
-    if (!plan.linked_upcoming) {
-      await askYesNo("Fetch odds", "No linked match in this round is still to be played. Link fixtures first.", "OK", null);
-      return;
-    }
-    if (!plan.due) {
-      await askYesNo("Fetch odds", `All ${plan.linked_upcoming} linked upcoming matches were refreshed recently enough (API-Football only updates every 3 hours).`, "OK", null);
-      return;
-    }
-    const ok = await askYesNo(
-      "Fetch odds",
-      `${plan.due} of ${plan.linked_upcoming} linked matches are due for a refresh.\nThis uses ${plan.requests_needed} request${plan.requests_needed === 1 ? "" : "s"} (1 per match; ${plan.budget_remaining} left today)` + (plan.minutes > 1 ? `, about ${plan.minutes} minutes because of the per-minute limit.` : "."),
-      "Fetch"
-    );
-    if (!ok) return;
-    const rep = await afCall("/apifootball/odds/fetch-round", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
-    const lines = [`Fetched ${rep.fetched.length} match${rep.fetched.length === 1 ? "" : "es"}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
-    const empty = rep.fetched.filter((f) => !f.bookmakers).length;
-    if (empty) lines.push(`${empty} had no 1X2 odds at API-Football.`);
-    if (rep.left) lines.push(`${rep.left} not fetched this time - press again.`);
-    if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
-    await askYesNo("Fetch odds", lines.join("\n"), "OK", null);
-  } catch (err) {
-    await askYesNo("Fetch odds", `Could not fetch odds: ${err.message}`, "OK", null);
-  }
-  await loadAfStatus();
-  if (currentDrilldownId) renderOddsPanel(currentDrilldownId);
-};
-
-// Link panel in the match drill-down: shows the link and lets you pick or remove one by hand.
-async function renderDdAf(matchupId) {
-  const el = document.getElementById("dd-af");
-  if (!afStatus || !afStatus.configured) {
+// ---- Link panel in the match drill-down: shows the link and lets you pick or remove one by hand
+async function renderDdLink(matchupId) {
+  const el = document.getElementById("dd-link");
+  if (!bsdStatus || !bsdStatus.configured) {
     el.innerHTML = "";
     return;
   }
   let link;
   try {
-    link = await api(`/apifootball/link?matchup_id=${matchupId}`);
+    link = await api(`/bsd/link?matchup_id=${matchupId}`);
   } catch (err) {
     el.innerHTML = "";
     return;
   }
   if (currentDrilldownId !== matchupId) return;
   if (link.linked) {
-    el.innerHTML = `<span class="af-tag af-linked">AF</span> <span class="small">${escapeHtml(link.home)} v ${escapeHtml(link.away)}${link.status ? ` · ${escapeHtml(link.status)}` : ""} · fixture ${link.fixture_id} (${link.source === "manual" ? "by hand" : "automatic"})</span> <button class="btn btn-ghost btn-sm" id="af-unlink">Unlink</button>`;
-    document.getElementById("af-unlink").onclick = async () => {
-      await afCall(`/apifootball/link?matchup_id=${matchupId}`, { method: "DELETE" });
-      await renderDdAf(matchupId);
+    el.innerHTML = `<span class="bsd-tag bsd-linked">BSD</span> <span class="small">${escapeHtml(link.home)} v ${escapeHtml(link.away)}${link.status ? ` · ${escapeHtml(link.status)}` : ""} · event ${link.event_id} (${link.source === "manual" ? "by hand" : "automatic"})</span> <button class="btn btn-ghost btn-sm" id="bsd-unlink">Unlink</button>`;
+    document.getElementById("bsd-unlink").onclick = async () => {
+      await bsdCall(`/bsd/link?matchup_id=${matchupId}`, { method: "DELETE" });
+      await renderDdLink(matchupId);
+      renderNewsPanel(matchupId);
+      renderOddsPanel(matchupId);
       loadSummary(true);
     };
   } else {
-    el.innerHTML = `<span class="af-tag af-unlinked">AF?</span> <span class="small dim">Not linked to an API-Football fixture.</span> <button class="btn btn-ghost btn-sm" id="af-find">Find fixture</button><div id="af-cands" class="af-cands"></div>`;
-    document.getElementById("af-find").onclick = async () => {
-      const box = document.getElementById("af-cands");
-      box.textContent = "Looking up fixtures (uses up to 1 request)…";
+    el.innerHTML = `<span class="bsd-tag bsd-unlinked">BSD?</span> <span class="small dim">Not linked to a BSD event.</span> <button class="btn btn-ghost btn-sm" id="bsd-find">Find event</button><div id="bsd-cands" class="bsd-cands"></div>`;
+    document.getElementById("bsd-find").onclick = async () => {
+      const box = document.getElementById("bsd-cands");
+      box.textContent = "Looking up events…";
       try {
-        const out = await afCall(`/apifootball/link/candidates?matchup_id=${matchupId}`);
+        const out = await bsdCall(`/bsd/link/candidates?matchup_id=${matchupId}`);
         if (!out.candidates.length) {
-          box.textContent = "No fixture found within a day of this kickoff.";
+          box.textContent = "No event found within a day of this kickoff.";
         } else {
           box.innerHTML = out.candidates
             .map(
               (c, i) =>
-                `<div class="af-cand"><span>${escapeHtml(c.home)} v ${escapeHtml(c.away)} <span class="dim">· ${escapeHtml(c.country || "")} ${escapeHtml(c.league || "")} · ${new Date(c.kickoff).toLocaleString()}${c.swapped ? " · home/away reversed" : ""}</span></span> <button class="btn btn-ghost btn-sm" data-af-pick="${i}">Link</button></div>`
+                `<div class="bsd-cand"><span>${escapeHtml(c.home)} v ${escapeHtml(c.away)} <span class="dim">· ${new Date(c.kickoff).toLocaleString()}${c.swapped ? " · home/away reversed" : ""}</span></span> <button class="btn btn-ghost btn-sm" data-bsd-pick="${i}">Link</button></div>`
             )
             .join("");
-          box.querySelectorAll("[data-af-pick]").forEach((b) => {
+          box.querySelectorAll("[data-bsd-pick]").forEach((b) => {
             b.onclick = async () => {
               b.disabled = true;
-              await afCall("/apifootball/link", { method: "PUT", body: JSON.stringify({ matchup_id: matchupId, fixture_id: out.candidates[Number(b.dataset.afPick)].fixture_id }) });
-              await renderDdAf(matchupId);
+              await bsdCall("/bsd/link", { method: "PUT", body: JSON.stringify({ matchup_id: matchupId, event_id: out.candidates[Number(b.dataset.bsdPick)].event_id }) });
+              await renderDdLink(matchupId);
+              renderNewsPanel(matchupId);
+              renderOddsPanel(matchupId);
               loadSummary(true);
             };
           });
         }
       } catch (err) {
-        box.textContent = `Could not look up fixtures: ${err.message}`;
+        box.textContent = `Could not look up events: ${err.message}`;
       }
-      loadAfStatus();
+      loadBsdStatus();
     };
   }
 }
@@ -1636,7 +1680,8 @@ async function openDrilldown(matchupId) {
   const { home_score, away_score } = detail.matchup;
   const resultSuffix = home_score !== null && away_score !== null ? ` (${home_score}-${away_score})` : "";
   document.getElementById("dd-title").textContent = `${detail.matchup.home_team} vs ${detail.matchup.away_team}${resultSuffix}`;
-  renderDdAf(matchupId);
+  renderDdLink(matchupId);
+  renderNewsPanel(matchupId);
   renderOddsPanel(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
@@ -1769,13 +1814,13 @@ document.addEventListener("pointermove", (e) => {
 
 async function init() {
   await loadRounds();
-  await loadAfStatus();
+  await loadBsdStatus();
   await loadSummary();
   await loadDownloadRounds();
   connectWs();
   refreshStorageBanner();
   setInterval(refreshStorageBanner, 60000);
-  setInterval(loadAfStatus, 60000); // local numbers only: this never calls API-Football
+  setInterval(loadBsdStatus, 60000); // local numbers only: this never calls BSD
   setInterval(() => {
     if (!document.hidden) loadSummary().catch(() => {});
   }, 30000);

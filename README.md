@@ -45,51 +45,44 @@ favorite, and charts of the raw series.
   The movement readings are computed on demand from those snapshots, so
   nothing derived is stored.
 
-## API-Football (optional): linking fixtures and automatic scores
+## BSD sports data (optional): linking, automatic scores, team news, consensus odds
 
-Set `API_FOOTBALL_KEY` (Railway variable) to switch it on. It gives each match a link to its
-API-Football fixture and fills in final scores for you. One key only: their terms forbid several
-accounts to raise the free-plan limit, so there is deliberately no key pool.
+Set `BSD_API_TOKEN` (a Railway variable) to switch it on. Get a free token by registering at
+https://sports.bzzoiro.com (no card). The free football plan allows **7,500 requests a day** per account;
+the tool stops at `BSD_DAILY_CAP` (default 5,000), spaces requests (`BSD_MINUTE_CAP`, default 300 a minute,
+far under their per-address burst limit), reads BSD's own `RateLimit` header, and every request is recorded in
+the `bsd_request_log` table so a restart does not forget what was spent. It never retries on its own, and it
+stops completely if BSD ever reports the account suspended (a **Resume** button appears after you sort it out).
+The **BSD n/5,000** pill in the top bar shows the spend.
 
-- **Budget.** The free plan allows 100 requests a day and 10 a minute. The tool stops at
-  `AF_DAILY_CAP` (default 90) and spaces requests under `AF_MINUTE_CAP` (default 8). Every request is
-  recorded in the `af_request_log` table, so a restart does not forget what was spent; the counter
-  resets at 00:00 UTC, as their quota does. It never retries on its own. The **AF n/90** pill in the
-  top bar shows the spend; nothing but the buttons below and the hourly score job spends requests.
-- **Link fixtures** (round bar): one request per match day finds every fixture of that day (one
-  response holds the whole day); matches are paired by team names and kickoff time. Only clear matches
-  are linked automatically; the rest are left for you: open the match and use **Find fixture**. **On the
-  free plan, fixtures can only be looked up by date from yesterday to tomorrow (UTC)**, so link a match
-  on the day before it is played (or the day itself); the dialog says which matches are still too far
-  away. On a paid plan raise `AF_DATE_WINDOW_DAYS`. Name matching: all 34 real Pinnacle matches of one
-  weekend in the top five leagues linked correctly; smaller leagues have not been tried.
-- **Fetch scores** (round bar, and automatically about once an hour for linked matches that should have
-  finished and were not checked in the last 50 minutes): **on the free plan this is one request per
-  match**, because the `ids` parameter is refused there (looking a fixture up by `id` works for any date).
-  With a paid plan set `AF_USE_IDS=true` for one request per 20 matches. The 90-minute score is used
-  (extra time and penalties are ignored). A score you typed is never overwritten; a different API score
-  is reported as a conflict. Postponed and cancelled matches are reported, not scored. Their data can
-  lag up to 48 hours in some competitions.
-- **Other bookmakers' odds** (match drill-down, and a **Fetch odds** button in the round bar). One request per
-  match fetches every bookmaker's "Match Winner" (1X2) prices (`/odds?fixture=…&bet=1`). Each bookmaker is shown
-  with its margin and fair probabilities next to Pinnacle's snapshot as it stood at the time of API-Football's
-  own update (it refreshes only about every 3 hours, so comparing with Pinnacle's latest price would mostly
-  measure staleness), plus the edge (its price × Pinnacle's fair probability − 1), the best price per outcome and
-  an off-market flag (3 points or more from Pinnacle on some outcome). Snapshots are stored only when a
-  bookmaker's prices change. A background job (`AF_AUTO_ODDS`, default on) refreshes monitored matches, nearest
-  kickoff first and more often as kickoff nears, within `AF_ODDS_DAILY_BUDGET` requests a day (default 45), always
-  leaving 15 of the day's cap for linking and scores. **Not checked against the live API**: the response shape is
-  taken from their documentation, and whether the free plan allows `/odds` with `fixture` and `bet` is unknown
-  (an error is shown if not). The two accounts used for testing were both suspended before that check could run.
-- `AF_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
-- Checked against the live API (free plan): the base URL and the `x-apisports-key` header, the quota
-  headers (`x-ratelimit-requests-remaining/-limit` daily, `x-ratelimit-remaining/-limit` per minute, 10 a
-  minute), the date window and the missing `ids` parameter above, and a whole day of fixtures in one
-  response (766 fixtures for one day). `/status` also counts as a request. A full link-and-fetch run on
-  real fixtures also worked (finished matches scored, a penalty shoot-out stored its 90-minute score, a
-  postponed match reported and not scored).
-- Their terms forbid reselling the data and may require licences for betting platforms. This tool is for
-  your own analysis; keep the dashboard private.
+**Their terms, as I read them** (BSD terms of service v1.0 and data license v4.0, 1 Oct 2026; not legal advice):
+one account per person, one token (never share it or use several accounts to get around limits); you may store
+the data, archive snapshots, backtest, and show it in your own dashboards; you may not resell or redistribute
+the raw data as a dataset, feed or API; the token is the only credential checked (no address restrictions are
+mentioned); gambling use is acknowledged and its legality is your responsibility. Keep the dashboard private.
+Per-bookmaker odds are a paid add-on and are **not** used.
+
+- **Link matches** (round bar): reads each match day's events (a day is 1-3 requests) and pairs them with your
+  Pinnacle matches by team names and kickoff time. Only clear matches are linked automatically; the rest are left
+  for you: open the match and use **Find event**. The matching was checked on real Pinnacle names from the top five
+  leagues and on example names; smaller leagues are untested.
+- **Fetch scores** (round bar, and automatically for linked matches that should have finished): one request per
+  match. A score you typed is never overwritten (a different BSD score is reported as a conflict). Matches that went
+  to **extra time are not filled in**: BSD documents `home_score` as "goals at full time" next to a separate
+  extra-time score and does not say whether it includes extra time, and the jackpot is settled on 90 minutes, so you
+  type those. Postponed or cancelled matches are reported.
+- **Team news** (match panel): both squads' availability (injured / doubtful / suspended, reason, expected return)
+  and the lineups (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
+  listed at the first check are not marked "new". The squad list is the club's current state, not specific to the match.
+- **Consensus odds vs Pinnacle** (match panel): BSD's free tier gives one consensus price (it does not name the
+  bookmakers). It is compared with Pinnacle's fair price as it stood when the consensus last changed, with the edge
+  (consensus price x Pinnacle's fair probability - 1), the consensus's movement since the first snapshot, and an
+  off-market flag (3 points or more from Pinnacle). Snapshots are stored only when prices change.
+- Background jobs (`BSD_AUTO_RESULTS`, `BSD_AUTO_NEWS`, `BSD_AUTO_ODDS`, default on) run about every 20 minutes
+  for the monitored round's linked matches: news and odds more often as kickoff nears, odds on BSD's own refresh
+  schedule.
+- `BSD_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
+- All of this is descriptive. Nothing here has been shown to predict results.
 
 ## Setup
 

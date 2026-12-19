@@ -100,63 +100,94 @@ create table if not exists round_downloads (
 """
 
 
-# API-Football integration: a ledger of every request made (so the daily budget
-# survives restarts), the link between a Pinnacle match and an API-Football
-# fixture, and where a stored score came from. Created on startup.
-AF_DDL = [
+# BSD sports data integration: a ledger of every request (so the daily budget survives restarts), the link
+# between a Pinnacle match and a BSD event, players who are out (with when each absence was first seen),
+# the latest lineups, and consensus-odds snapshots. Created on startup. matchups.score_source records where
+# a stored score came from. (Tables from an earlier, abandoned integration may still exist; they are unused.)
+BSD_DDL = [
     """
-    create table if not exists af_request_log (
+    create table if not exists bsd_request_log (
         id            bigserial primary key,
         requested_at  timestamptz not null default now(),
         endpoint      text not null,
         params        text,
         http_status   integer,
-        results       integer,
         errors        text,
-        remaining_day integer,
-        limit_day     integer
+        remaining_day integer
     )
     """,
-    "create index if not exists idx_af_request_log_time on af_request_log (requested_at)",
+    "create index if not exists idx_bsd_request_log_time on bsd_request_log (requested_at)",
     """
-    create table if not exists af_fixture_links (
+    create table if not exists bsd_event_links (
         matchup_id        bigint primary key references matchups(id) on delete cascade,
-        fixture_id        bigint not null,
-        af_home           text,
-        af_away           text,
-        af_league         text,
-        af_kickoff        timestamptz,
+        event_id          bigint not null,
+        home_team_id      integer,
+        away_team_id      integer,
+        bsd_home          text,
+        bsd_away          text,
+        bsd_kickoff       timestamptz,
         match_score       real,
         source            text not null default 'auto',
         linked_at         timestamptz not null default now(),
-        status_short      text,
-        status_checked_at timestamptz
+        status            text,
+        status_checked_at timestamptz,
+        news_checked_at   timestamptz,
+        odds_checked_at   timestamptz,
+        odds_next_at      timestamptz
     )
     """,
     "alter table matchups add column if not exists score_source text",
     """
-    create table if not exists af_odds_snapshots (
-        id          bigserial primary key,
-        matchup_id  bigint not null references matchups(id) on delete cascade,
-        fixture_id  bigint not null,
-        bookmaker_id integer not null,
-        bookmaker   text not null,
-        captured_at timestamptz not null default now(),
-        af_update   timestamptz,
-        home_odd    double precision not null,
-        draw_odd    double precision not null,
-        away_odd    double precision not null,
-        fair_home   double precision not null,
-        fair_draw   double precision not null,
-        fair_away   double precision not null,
-        margin_pct  double precision not null
+    create table if not exists bsd_absences (
+        id              bigserial primary key,
+        matchup_id      bigint not null references matchups(id) on delete cascade,
+        side            text not null,
+        player_id       integer not null,
+        name            text not null,
+        position        text,
+        availability    text not null,
+        injury_type     text,
+        expected_return date,
+        first_seen      timestamptz not null default now(),
+        last_seen       timestamptz not null default now(),
+        gone_at         timestamptz,
+        unique (matchup_id, player_id)
     )
     """,
-    "create index if not exists idx_af_odds_match_book on af_odds_snapshots (matchup_id, bookmaker_id, captured_at)",
+    """
+    create table if not exists bsd_lineups (
+        matchup_id  bigint primary key references matchups(id) on delete cascade,
+        fetched_at  timestamptz not null default now(),
+        status      text not null,
+        updated_at  timestamptz,
+        data        text not null
+    )
+    """,
+    """
+    create table if not exists bsd_odds_snapshots (
+        id              bigserial primary key,
+        matchup_id      bigint not null references matchups(id) on delete cascade,
+        event_id        bigint not null,
+        captured_at     timestamptz not null default now(),
+        last_change_at  timestamptz,
+        last_update_at  timestamptz,
+        next_update_at  timestamptz,
+        home_odd        double precision not null,
+        draw_odd        double precision not null,
+        away_odd        double precision not null,
+        over25_odd      double precision,
+        under25_odd     double precision,
+        fair_home       double precision not null,
+        fair_draw       double precision not null,
+        fair_away       double precision not null,
+        margin_pct      double precision not null
+    )
+    """,
+    "create index if not exists idx_bsd_odds_match on bsd_odds_snapshots (matchup_id, captured_at)",
 ]
 
 
 async def ensure_schema() -> None:
     await execute(ROUND_DOWNLOADS_DDL)
-    for ddl in AF_DDL:
+    for ddl in BSD_DDL:
         await execute(ddl)
