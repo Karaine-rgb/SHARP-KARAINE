@@ -928,3 +928,32 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .af-cands { flex-basis: 100%; display: grid; gap: 6px; margin-top: 4px; font-size: 13px; }
 .af-cand { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: rgba(8, 16, 30, 0.6); }
 @media (max-width: 700px) { .af-tools { margin-left: 0; } }
+
+/* ------------------------------------------------------------ other bookmakers' odds */
+.odds-section { margin: 18px 0; }
+.odds-section h3 { margin: 0 0 6px 0; font-family: var(--display); font-size: 13px; letter-spacing: 2px; text-transform: uppercase; color: var(--accent-2); }
+.odds-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.odds-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.odds-table th, .odds-table td { padding: 7px 8px; white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.odds-table tbody tr { cursor: default; }
+.odds-num { text-align: right; font-variant-numeric: tabular-nums; }
+.odds-num strong { display: block; }
+.odds-best strong { color: var(--accent); text-shadow: 0 0 10px rgba(45, 255, 160, 0.4); }
+.odds-edge { display: block; font-size: 11px; }
+.odds-edge.pos { color: var(--accent); }
+.odds-edge.neg { color: #ff8a8a; }
+.odds-ref td { background: rgba(56, 214, 255, 0.07); }
+.odds-off .odds-book { color: #ffc36b; }
+.af-tag.af-off-market { color: #ffc36b; border-color: rgba(255, 159, 26, 0.6); background: rgba(255, 159, 26, 0.1); margin-left: 4px; }
+@media (max-width: 700px) {
+  .odds-table thead { display: none; }
+  .odds-table, .odds-table tbody { display: block; }
+  .odds-table tr { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 6px; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+  .odds-table td { padding: 2px 0; text-align: left; }
+  .odds-table td::before { content: attr(data-label); display: block; font-size: 10px; letter-spacing: 1px; text-transform: uppercase; color: var(--text-dim); }
+  .odds-table td.odds-book { grid-column: 1 / -1; font-weight: 700; }
+  .odds-table td.odds-book::before, .odds-table td.odds-move::before { display: none; }
+  .odds-table td.odds-move { grid-column: 1 / -1; }
+  .odds-table td[data-label="Fair move"] { grid-column: 1 / -1; }
+  .odds-table td[colspan] { grid-column: 1 / -1; }
+}

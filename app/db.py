@@ -134,6 +134,25 @@ AF_DDL = [
     )
     """,
     "alter table matchups add column if not exists score_source text",
+    """
+    create table if not exists af_odds_snapshots (
+        id          bigserial primary key,
+        matchup_id  bigint not null references matchups(id) on delete cascade,
+        fixture_id  bigint not null,
+        bookmaker_id integer not null,
+        bookmaker   text not null,
+        captured_at timestamptz not null default now(),
+        af_update   timestamptz,
+        home_odd    double precision not null,
+        draw_odd    double precision not null,
+        away_odd    double precision not null,
+        fair_home   double precision not null,
+        fair_draw   double precision not null,
+        fair_away   double precision not null,
+        margin_pct  double precision not null
+    )
+    """,
+    "create index if not exists idx_af_odds_match_book on af_odds_snapshots (matchup_id, bookmaker_id, captured_at)",
 ]
 
 

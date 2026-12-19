@@ -58,6 +58,18 @@ def handler(request: httpx.Request) -> httpx.Response:
     if path == "status":
         return body({"account": {"firstname": "Mock"}, "subscription": {"plan": "Free", "active": True},
                      "requests": {"current": 1, "limit_day": 100}}, results=0)
+    if path == "odds":
+        fid = int(params.get("fixture", 0))
+        base = 1.8 + (fid % 7) / 10
+        books = []
+        for i, (bid, name) in enumerate([(1, "MockBook A"), (2, "MockBook B"), (3, "MockBook C")]):
+            h, d, a = round(base + i * 0.03, 2), round(3.4 - i * 0.05, 2), round(4.2 + i * 0.1, 2)
+            books.append({"id": bid, "name": name, "bets": [{"id": 1, "name": "Match Winner", "values": [
+                {"value": "Home", "odd": f"{h:.2f}"}, {"value": "Draw", "odd": f"{d:.2f}"}, {"value": "Away", "odd": f"{a:.2f}"}]}]})
+        item = {"league": {"id": 1, "name": "Mock League", "country": "Mockland", "season": 2026},
+                "fixture": {"id": fid, "timezone": "UTC", "date": datetime.now(timezone.utc).isoformat()},
+                "update": datetime.now(timezone.utc).isoformat(), "bookmakers": books}
+        return body([item])
     if path == "fixtures":
         if "ids" in params or "id" in params:
             wanted = {int(x) for x in (params.get("ids") or params["id"]).split("-")}

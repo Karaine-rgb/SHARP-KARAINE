@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import db, round_delete
 from app.af_api import router as af_router
-from app.af_jobs import results_job
+from app.af_jobs import odds_job, results_job
 from app.api import router as api_router
 from app.poller import poller
 
@@ -27,7 +27,9 @@ async def lifespan(app: FastAPI):
     round_delete.start_purge()  # finish any deletion interrupted by a restart
     await poller.start()
     await results_job.start()
+    await odds_job.start()
     yield
+    await odds_job.stop()
     await results_job.stop()
     await poller.stop()
     await db.close_pool()

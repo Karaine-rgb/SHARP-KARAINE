@@ -1,0 +1,134 @@
+{
+ "get": "odds",
+ "parameters": {
+  "fixture": "326090",
+  "bet": "1"
+ },
+ "errors": [],
+ "results": 1,
+ "paging": {
+  "current": 1,
+  "total": 1
+ },
+ "response": [
+  {
+   "league": {
+    "id": 116,
+    "name": "Vysshaya Liga",
+    "country": "Belarus",
+    "season": 2020
+   },
+   "fixture": {
+    "id": 326090,
+    "timezone": "UTC",
+    "date": "2020-05-15T15:00:00+00:00",
+    "timestamp": 1589554800
+   },
+   "update": "2020-05-15T09:49:32+00:00",
+   "bookmakers": [
+    {
+     "id": 6,
+     "name": "Bwin",
+     "bets": [
+      {
+       "id": 2,
+       "name": "Home/Away",
+       "values": [
+        {
+         "value": "Away",
+         "odd": "2.05"
+        },
+        {
+         "value": "Home",
+         "odd": "1.70"
+        }
+       ]
+      },
+      {
+       "id": 1,
+       "name": "Match Winner",
+       "values": [
+        {
+         "value": "Away",
+         "odd": "2.95"
+        },
+        {
+         "value": "Draw",
+         "odd": "2.95"
+        },
+        {
+         "value": "Home",
+         "odd": "2.50"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": 901,
+     "name": "Synthetic A (invented for tests)",
+     "bets": [
+      {
+       "id": 1,
+       "name": "Match Winner",
+       "values": [
+        {
+         "value": "Home",
+         "odd": "2.60"
+        },
+        {
+         "value": "Draw",
+         "odd": "3.10"
+        },
+        {
+         "value": "Away",
+         "odd": "2.80"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": 902,
+     "name": "Synthetic B (invented for tests)",
+     "bets": [
+      {
+       "id": 1,
+       "name": "Match Winner",
+       "values": [
+        {
+         "value": "Home",
+         "odd": "2.30"
+        },
+        {
+         "value": "Draw",
+         "odd": "3.00"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": 903,
+     "name": "Synthetic C (invented for tests)",
+     "bets": [
+      {
+       "id": 5,
+       "name": "Goals Over/Under",
+       "values": [
+        {
+         "value": "Over 2.5",
+         "odd": "2.35"
+        },
+        {
+         "value": "Under 2.5",
+         "odd": "1.55"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

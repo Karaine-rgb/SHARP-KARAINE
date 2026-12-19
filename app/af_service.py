@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from app import af_fixtures, af_link, af_results, db
+from app import af_fixtures, af_link, af_odds, af_results, db
 from app.af_budget import BudgetExceeded
 from app.af_client import AFError, ApiFootballClient
 from app import af_client as _af
@@ -311,3 +311,151 @@ async def get_link(matchup_id: int) -> dict:
     return {"linked": True, "fixture_id": r["fixture_id"], "home": r["af_home"], "away": r["af_away"], "league": r["af_league"],
             "kickoff": r["af_kickoff"].isoformat() if r["af_kickoff"] else None, "score": r["match_score"],
             "source": r["source"], "status": r["status_short"]}
+
+
+# ---------------------------------------------------------------------------- odds from other bookmakers
+ODDS_RESERVE = 15          # requests of the day's cap always left for linking and scores
+
+
+class KickedOff(AFError):
+    pass
+
+
+async def odds_used_today() -> int:
+    midnight = datetime.combine(datetime.now(timezone.utc).date(), datetime.min.time(), tzinfo=timezone.utc)
+    return int(await db.fetchval("select count(*) from af_request_log where endpoint = 'odds' and requested_at >= $1", midnight) or 0)
+
+
+async def _store_odds(matchup_id: int, fixture_id: int, rows: list[dict]) -> dict:
+    """Insert a snapshot for every bookmaker whose prices changed since the last stored one."""
+    last = {r["bookmaker_id"]: r for r in await db.fetch(
+        """select distinct on (bookmaker_id) bookmaker_id, home_odd, draw_odd, away_odd, af_update
+           from af_odds_snapshots where matchup_id = $1 order by bookmaker_id, captured_at desc""", matchup_id)}
+    stored = unchanged = 0
+    for r in rows:
+        prev = last.get(r["bookmaker_id"])
+        if prev is not None and [prev["home_odd"], prev["draw_odd"], prev["away_odd"]] == r["odds"]:
+            unchanged += 1
+            continue
+        await db.execute(
+            """insert into af_odds_snapshots (matchup_id, fixture_id, bookmaker_id, bookmaker, af_update, home_odd, draw_odd, away_odd,
+                                              fair_home, fair_draw, fair_away, margin_pct)
+               values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)""",
+            matchup_id, fixture_id, r["bookmaker_id"], r["bookmaker"], r["update"], *r["odds"], *r["fair"], r["margin_pct"])
+        stored += 1
+    return {"stored": stored, "unchanged": unchanged}
+
+
+async def fetch_odds(matchup_id: int) -> dict:
+    """Fetch and store the other bookmakers' Match Winner odds for one linked match. One request."""
+    link = await db.fetchrow(
+        """select l.fixture_id, m.start_time from matchups m join af_fixture_links l on l.matchup_id = m.id where m.id = $1""", matchup_id)
+    if link is None:
+        raise LookupError("link the match to an API-Football fixture first")
+    if link["start_time"] <= datetime.now(timezone.utc):
+        raise KickedOff("the match has kicked off; API-Football only has pre-match odds")
+    before = _client().budget.used_today
+    items = await _client().odds_for_fixture(link["fixture_id"])
+    rows = af_odds.parse_match_winner(items)
+    out = await _store_odds(matchup_id, link["fixture_id"], rows) if rows else {"stored": 0, "unchanged": 0}
+    return {"requests_used": _client().budget.used_today - before, "bookmakers": len(rows), **out,
+            "update": max((r["update"] for r in rows if r["update"]), default=None)}
+
+
+async def _odds_candidates(round_label: str | None, monitored_only: bool = False) -> list[dict]:
+    cond = "m.is_monitored = true" if round_label is None or monitored_only else _round_condition(round_label)[0]
+    params = [] if round_label is None or monitored_only else _round_condition(round_label)[1]
+    rows = await db.fetch(
+        f"""select m.id as matchup_id, m.start_time as kickoff,
+                   (select max(captured_at) from af_odds_snapshots o where o.matchup_id = m.id) as last_snap,
+                   l.status_checked_at
+            from matchups m join af_fixture_links l on l.matchup_id = m.id
+            where {cond} and m.start_time > now() and m.mjp_round_label is distinct from '__deleting__'
+            order by m.start_time""", *params)
+    return [{"matchup_id": r["matchup_id"], "kickoff": r["kickoff"], "last_fetch": r["last_snap"]} for r in rows]
+
+
+async def odds_plan(round_label: str) -> dict:
+    """What a manual 'fetch odds' for the round would do right now (matches due by their refresh interval)."""
+    matches = await _odds_candidates(round_label)
+    now = datetime.now(timezone.utc)
+    b = _client().budget
+    due = af_odds.plan_refresh(matches, now, b.remaining(), max_n=len(matches) or 1)
+    return {"linked_upcoming": len(matches), "due": len(due), "requests_needed": len(due),
+            "budget_remaining": b.remaining(), "minutes": max(1, -(-len(due) // max(1, b.minute_cap))) if due else 0}
+
+
+async def fetch_odds_round(round_label: str | None, max_requests: int = 8, daily_budget: int | None = None) -> dict:
+    """Refresh the matches that are due (see af_odds.plan_refresh). With round_label None: the monitored round
+    (used by the background job, which also honours the day's odds budget)."""
+    matches = await _odds_candidates(round_label)
+    b = _client().budget
+    available = b.remaining() - (ODDS_RESERVE if daily_budget is not None else 0)
+    if daily_budget is not None:
+        available = min(available, daily_budget - await odds_used_today())
+    chosen = af_odds.plan_refresh(matches, datetime.now(timezone.utc), max(0, available), max_n=max_requests)
+    report = {"requests_used": 0, "fetched": [], "errors": [], "left": 0}
+    before = b.used_today
+    for i, m in enumerate(chosen):
+        try:
+            out = await fetch_odds(m["matchup_id"])
+        except BudgetExceeded as exc:
+            report["errors"].append(str(exc))
+            report["left"] = len(chosen) - i
+            break
+        except (AFError, LookupError) as exc:
+            report["errors"].append(f"match {m['matchup_id']}: {exc}")
+            continue
+        report["fetched"].append({"matchup_id": m["matchup_id"], "bookmakers": out["bookmakers"], "stored": out["stored"]})
+    report["requests_used"] = b.used_today - before
+    return report
+
+
+def _ref_json(row) -> dict | None:
+    if row is None:
+        return None
+    return {"fair": [row["fair_home_prob"], row["fair_draw_prob"], row["fair_away_prob"]],
+            "odds": [row["home_price"], row["draw_price"], row["away_price"]],
+            "margin_pct": (sum(1.0 / row[k] for k in ("home_price", "draw_price", "away_price")) - 1.0) * 100.0,
+            "captured_at": row["captured_at"].isoformat()}
+
+
+_PIN = """select captured_at, home_price, draw_price, away_price, fair_home_prob, fair_draw_prob, fair_away_prob
+          from market_snapshots where matchup_id = $1 and market_type = 'moneyline' and period = 0 and is_alternate = false
+            and status is distinct from 'suspended' and fair_home_prob is not null and draw_price is not null"""
+
+
+async def odds_panel(matchup_id: int) -> dict:
+    """Everything the drill-down odds panel shows, from stored snapshots (no request is made)."""
+    link = await db.fetchrow("select fixture_id from af_fixture_links where matchup_id = $1", matchup_id)
+    if link is None:
+        return {"linked": False}
+    latest = await db.fetch(
+        """select distinct on (bookmaker_id) bookmaker_id, bookmaker, captured_at, af_update, home_odd, draw_odd, away_odd,
+                  fair_home, fair_draw, fair_away, margin_pct
+           from af_odds_snapshots where matchup_id = $1 order by bookmaker_id, captured_at desc""", matchup_id)
+    first = {r["bookmaker_id"]: r for r in await db.fetch(
+        """select distinct on (bookmaker_id) bookmaker_id, fair_home, fair_draw, fair_away
+           from af_odds_snapshots where matchup_id = $1 order by bookmaker_id, captured_at asc""", matchup_id)}
+    counts = {r["bookmaker_id"]: r["n"] for r in await db.fetch(
+        "select bookmaker_id, count(*) as n from af_odds_snapshots where matchup_id = $1 group by bookmaker_id", matchup_id)}
+    pin_latest = await db.fetchrow(_PIN + " order by captured_at desc limit 1", matchup_id)
+    if not latest:
+        return {"linked": True, "fixture_id": link["fixture_id"], "bookmakers": [], "pinnacle_latest": _ref_json(pin_latest)}
+    updated = max((r["af_update"] for r in latest if r["af_update"]), default=None)
+    fetched = max(r["captured_at"] for r in latest)
+    pin_then = await db.fetchrow(_PIN + " and captured_at <= $2 order by captured_at desc limit 1", matchup_id, updated or fetched)
+    ref = _ref_json(pin_then) or _ref_json(pin_latest)
+    rows = [{"bookmaker_id": r["bookmaker_id"], "bookmaker": r["bookmaker"], "odds": [r["home_odd"], r["draw_odd"], r["away_odd"]],
+             "fair": [r["fair_home"], r["fair_draw"], r["fair_away"]], "margin_pct": r["margin_pct"]} for r in latest]
+    summary = af_odds.compare(rows, ref)
+    for r, src in zip(rows, latest):
+        f0 = first.get(r["bookmaker_id"])
+        n = counts.get(r["bookmaker_id"], 1)
+        r["snapshots"] = n
+        r["move_pp"] = [(r["fair"][i] - f0[k]) * 100.0 for i, k in enumerate(("fair_home", "fair_draw", "fair_away"))] if n > 1 and f0 else None
+    rows.sort(key=lambda r: r["margin_pct"])
+    return {"linked": True, "fixture_id": link["fixture_id"], "bookmakers": rows, "summary": summary,
+            "pinnacle": ref, "pinnacle_is_same_time": pin_then is not None, "pinnacle_latest": _ref_json(pin_latest),
+            "af_update": updated.isoformat() if updated else None, "fetched_at": fetched.isoformat(),
+            "age_hours": round((datetime.now(timezone.utc) - (updated or fetched)).total_seconds() / 3600.0, 2)}

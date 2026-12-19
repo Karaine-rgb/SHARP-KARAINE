@@ -618,6 +618,7 @@ function renderAfStatus() {
     : "API-Football is off: set API_FOOTBALL_KEY on the server.";
   document.getElementById("btn-af-link").disabled = !s.configured || s.paused;
   document.getElementById("btn-af-scores").disabled = !s.configured || s.paused;
+  document.getElementById("btn-af-odds").disabled = !s.configured || s.paused;
 }
 
 document.getElementById("af-pill").onclick = async () => {
@@ -638,7 +639,7 @@ document.getElementById("af-pill").onclick = async () => {
   askYesNo(
     "API-Football requests",
     afStatus.configured
-      ? `Used today: ${afStatus.used_today} of ${afStatus.daily_cap} (the free plan allows ${afStatus.plan_limit}; the difference is a reserve so the account is never suspended).\nLeft today: ${afStatus.remaining}.\nResets at 00:00 UTC.\nAutomatic scores: ${afStatus.auto_results ? "on (about once an hour, only for linked matches that should have finished)" : "off"}.`
+      ? `Used today: ${afStatus.used_today} of ${afStatus.daily_cap} (the free plan allows ${afStatus.plan_limit}; the difference is a reserve so the account is never suspended).\nLeft today: ${afStatus.remaining}.\nResets at 00:00 UTC.\nAutomatic scores: ${afStatus.auto_results ? "on (about once an hour, only for linked matches that should have finished)" : "off"}.\nAutomatic odds: ${afStatus.auto_odds ? `on (monitored matches, nearest kickoff first, at most ${afStatus.odds_daily_budget} requests a day; ${afStatus.odds_used_today ?? "?"} used today)` : "off"}.`
       : "No API_FOOTBALL_KEY is set on the server, so API-Football is switched off.",
     "OK",
     null
@@ -729,6 +730,112 @@ document.getElementById("btn-af-scores").onclick = async () => {
   }
   await loadAfStatus();
   loadSummary(true);
+};
+
+// Other bookmakers' 1X2 odds (API-Football) in the match drill-down, and the round-level fetch.
+function oddsCell(r, i) {
+  const odd = r.odds[i].toFixed(2);
+  const edge = r.value_pct && r.value_pct[i] !== null ? r.value_pct[i] : null;
+  const edgeHtml = edge === null ? "" : `<span class="odds-edge ${edge >= 0 ? "pos" : "neg"}">${edge >= 0 ? "+" : ""}${edge.toFixed(1)}%</span>`;
+  return `<td data-label="${["Home", "Draw", "Away"][i]}" class="odds-num${r.best[i] ? " odds-best" : ""}"><strong>${odd}</strong>${edgeHtml}</td>`;
+}
+
+function oddsMove(r) {
+  if (!r.move_pp) return `<span class="dim">first snapshot</span>`;
+  return r.move_pp.map((v, i) => `${"HDA"[i]} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}`).join(" · ") + " pp";
+}
+
+function renderOddsTable(d) {
+  const rows = d.bookmakers.map(
+    (r) => `<tr class="${r.off_market ? "odds-off" : ""}">
+      <td data-label="Bookmaker" class="odds-book">${escapeHtml(r.bookmaker)}${r.off_market ? ' <span class="af-tag af-off-market" title="Its fair probability is 3 points or more away from Pinnacle\'s on some outcome">off-market</span>' : ""}</td>
+      ${oddsCell(r, 0)}${oddsCell(r, 1)}${oddsCell(r, 2)}
+      <td data-label="Margin" class="odds-num">${r.margin_pct.toFixed(1)}%</td>
+      <td data-label="Fair move" class="odds-move small">${oddsMove(r)}</td></tr>`
+  );
+  const ref = d.pinnacle
+    ? `<tr class="odds-ref"><td data-label="Bookmaker" class="odds-book">Pinnacle${d.pinnacle_is_same_time ? " (at the time of the update)" : " (latest; none earlier)"}</td>
+        ${d.pinnacle.odds.map((o, i) => `<td data-label="${["Home", "Draw", "Away"][i]}" class="odds-num"><strong>${o.toFixed(2)}</strong><span class="odds-edge dim">fair ${(d.pinnacle.fair[i] * 100).toFixed(1)}%</span></td>`).join("")}
+        <td data-label="Margin" class="odds-num">${d.pinnacle.margin_pct.toFixed(1)}%</td><td data-label="Fair move" class="small dim">${new Date(d.pinnacle.captured_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</td></tr>`
+    : `<tr class="odds-ref"><td colspan="6" class="dim">No Pinnacle snapshot for this match to compare with.</td></tr>`;
+  return `<table class="odds-table"><thead><tr><th>Bookmaker</th><th>Home</th><th>Draw</th><th>Away</th><th>Margin</th><th>Fair move since first</th></tr></thead><tbody>${ref}${rows.join("")}</tbody></table>`;
+}
+
+async function renderOddsPanel(matchupId) {
+  const sec = document.getElementById("dd-odds");
+  if (!afStatus || !afStatus.configured) {
+    sec.classList.add("hidden");
+    return;
+  }
+  let d;
+  try {
+    d = await api(`/apifootball/odds?matchup_id=${matchupId}`);
+  } catch (err) {
+    sec.classList.add("hidden");
+    return;
+  }
+  if (currentDrilldownId !== matchupId) return;
+  const status = document.getElementById("odds-status");
+  const body = document.getElementById("odds-body");
+  const btn = document.getElementById("odds-fetch");
+  sec.classList.remove("hidden");
+  btn.disabled = !d.linked || afStatus.paused;
+  if (!d.linked) {
+    status.textContent = "";
+    body.innerHTML = `<p class="dim small">Link this match to an API-Football fixture first (see the AF line under the title).</p>`;
+  } else if (!d.bookmakers.length) {
+    status.textContent = "";
+    body.innerHTML = `<p class="dim small">No odds stored yet for this match. They are fetched automatically for monitored matches, or press the button (1 request).</p>`;
+  } else {
+    const upd = d.af_update ? new Date(d.af_update).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "unknown";
+    status.textContent = `API-Football update: ${upd} (${d.age_hours.toFixed(1)} h ago) · ${d.bookmakers.length} bookmakers · best prices ${d.summary.best_odds.map((o, i) => `${"HDA"[i]} ${o.toFixed(2)} ${escapeHtml(d.summary.best_books[i] || "")}`).join(", ")}`;
+    body.innerHTML = renderOddsTable(d);
+  }
+  btn.onclick = async () => {
+    btn.disabled = true;
+    status.textContent = "Fetching…";
+    try {
+      const out = await afCall("/apifootball/odds/fetch", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      await loadAfStatus();
+      await renderOddsPanel(matchupId);
+      if (!out.bookmakers) status.textContent = "API-Football returned no 1X2 odds for this fixture.";
+    } catch (err) {
+      status.textContent = `Could not fetch odds: ${err.message}`;
+      btn.disabled = false;
+    }
+  };
+}
+
+document.getElementById("btn-af-odds").onclick = async () => {
+  if (!currentRound) return;
+  try {
+    const plan = await afCall(`/apifootball/odds/plan?round_label=${encodeURIComponent(currentRound)}`);
+    if (!plan.linked_upcoming) {
+      await askYesNo("Fetch odds", "No linked match in this round is still to be played. Link fixtures first.", "OK", null);
+      return;
+    }
+    if (!plan.due) {
+      await askYesNo("Fetch odds", `All ${plan.linked_upcoming} linked upcoming matches were refreshed recently enough (API-Football only updates every 3 hours).`, "OK", null);
+      return;
+    }
+    const ok = await askYesNo(
+      "Fetch odds",
+      `${plan.due} of ${plan.linked_upcoming} linked matches are due for a refresh.\nThis uses ${plan.requests_needed} request${plan.requests_needed === 1 ? "" : "s"} (1 per match; ${plan.budget_remaining} left today)` + (plan.minutes > 1 ? `, about ${plan.minutes} minutes because of the per-minute limit.` : "."),
+      "Fetch"
+    );
+    if (!ok) return;
+    const rep = await afCall("/apifootball/odds/fetch-round", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const lines = [`Fetched ${rep.fetched.length} match${rep.fetched.length === 1 ? "" : "es"}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
+    const empty = rep.fetched.filter((f) => !f.bookmakers).length;
+    if (empty) lines.push(`${empty} had no 1X2 odds at API-Football.`);
+    if (rep.left) lines.push(`${rep.left} not fetched this time - press again.`);
+    if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
+    await askYesNo("Fetch odds", lines.join("\n"), "OK", null);
+  } catch (err) {
+    await askYesNo("Fetch odds", `Could not fetch odds: ${err.message}`, "OK", null);
+  }
+  await loadAfStatus();
+  if (currentDrilldownId) renderOddsPanel(currentDrilldownId);
 };
 
 // Link panel in the match drill-down: shows the link and lets you pick or remove one by hand.
@@ -1530,6 +1637,7 @@ async function openDrilldown(matchupId) {
   const resultSuffix = home_score !== null && away_score !== null ? ` (${home_score}-${away_score})` : "";
   document.getElementById("dd-title").textContent = `${detail.matchup.home_team} vs ${detail.matchup.away_team}${resultSuffix}`;
   renderDdAf(matchupId);
+  renderOddsPanel(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
   tickCountdowns();

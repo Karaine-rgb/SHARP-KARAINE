@@ -70,6 +70,17 @@ accounts to raise the free-plan limit, so there is deliberately no key pool.
   (extra time and penalties are ignored). A score you typed is never overwritten; a different API score
   is reported as a conflict. Postponed and cancelled matches are reported, not scored. Their data can
   lag up to 48 hours in some competitions.
+- **Other bookmakers' odds** (match drill-down, and a **Fetch odds** button in the round bar). One request per
+  match fetches every bookmaker's "Match Winner" (1X2) prices (`/odds?fixture=…&bet=1`). Each bookmaker is shown
+  with its margin and fair probabilities next to Pinnacle's snapshot as it stood at the time of API-Football's
+  own update (it refreshes only about every 3 hours, so comparing with Pinnacle's latest price would mostly
+  measure staleness), plus the edge (its price × Pinnacle's fair probability − 1), the best price per outcome and
+  an off-market flag (3 points or more from Pinnacle on some outcome). Snapshots are stored only when a
+  bookmaker's prices change. A background job (`AF_AUTO_ODDS`, default on) refreshes monitored matches, nearest
+  kickoff first and more often as kickoff nears, within `AF_ODDS_DAILY_BUDGET` requests a day (default 45), always
+  leaving 15 of the day's cap for linking and scores. **Not checked against the live API**: the response shape is
+  taken from their documentation, and whether the free plan allows `/odds` with `fixture` and `bet` is unknown
+  (an error is shown if not). The two accounts used for testing were both suspended before that check could run.
 - `AF_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
 - Checked against the live API (free plan): the base URL and the `x-apisports-key` header, the quota
   headers (`x-ratelimit-requests-remaining/-limit` daily, `x-ratelimit-remaining/-limit` per minute, 10 a

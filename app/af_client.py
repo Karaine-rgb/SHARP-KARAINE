@@ -91,6 +91,10 @@ class ApiFootballClient:
             raise ValueError("fixtures?ids takes between 1 and 20 ids")
         return (await self.get("fixtures", {"ids": "-".join(str(i) for i in ids), "timezone": "UTC"})).get("response") or []
 
+    async def odds_for_fixture(self, fixture_id: int, bet: int = 1) -> list[dict]:
+        """Pre-match odds of one fixture for one bet (1 = Match Winner), every bookmaker, one request."""
+        return (await self.get("odds", {"fixture": fixture_id, "bet": bet})).get("response") or []
+
     async def fixture_by_id(self, fixture_id: int) -> dict | None:
         rows = (await self.get("fixtures", {"id": fixture_id, "timezone": "UTC"})).get("response") or []
         return rows[0] if rows else None

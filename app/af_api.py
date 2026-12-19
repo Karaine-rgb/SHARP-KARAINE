@@ -17,7 +17,7 @@ def _http(exc: Exception) -> HTTPException:
         return HTTPException(status_code=503, detail="API_FOOTBALL_KEY is not set on the server")
     if isinstance(exc, BudgetExceeded):
         return HTTPException(status_code=429, detail=str(exc))
-    if isinstance(exc, af_service.OutsideWindow):
+    if isinstance(exc, (af_service.OutsideWindow, af_service.KickedOff)):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, LookupError):
         return HTTPException(status_code=404, detail=str(exc))
@@ -27,7 +27,13 @@ def _http(exc: Exception) -> HTTPException:
 @router.get("/status")
 async def status():
     c = af_client.client
-    return {"configured": c.configured, "mock": c.mock, "auto_results": settings.af_auto_results, **c.budget.snapshot()}
+    try:
+        odds_used = await af_service.odds_used_today()
+    except Exception:
+        odds_used = None
+    return {"configured": c.configured, "mock": c.mock, "auto_results": settings.af_auto_results,
+            "auto_odds": settings.af_auto_odds, "odds_daily_budget": settings.af_odds_daily_budget, "odds_used_today": odds_used,
+            **c.budget.snapshot()}
 
 
 @router.post("/resume")
@@ -101,5 +107,35 @@ class ResultsBody(BaseModel):
 async def results_fetch(body: ResultsBody):
     try:
         return await af_service.fetch_results(body.round_label, include_typed=body.include_typed, max_requests=25)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)
+
+
+@router.get("/odds")
+async def odds_get(matchup_id: int):
+    return await af_service.odds_panel(matchup_id)
+
+
+class OddsBody(BaseModel):
+    matchup_id: int
+
+
+@router.post("/odds/fetch")
+async def odds_fetch(body: OddsBody):
+    try:
+        return await af_service.fetch_odds(body.matchup_id)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)
+
+
+@router.get("/odds/plan")
+async def odds_plan(round_label: str):
+    return await af_service.odds_plan(round_label)
+
+
+@router.post("/odds/fetch-round")
+async def odds_fetch_round(body: RoundBody):
+    try:
+        return await af_service.fetch_odds_round(body.round_label, max_requests=20)
     except (AFError, BudgetExceeded, LookupError) as exc:
         raise _http(exc)

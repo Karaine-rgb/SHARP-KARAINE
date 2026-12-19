@@ -66,6 +66,13 @@ class Settings:
     # `id` at a time, which works for any date). On a paid plan set AF_USE_IDS=true and a larger window.
     af_use_ids: bool = _env("AF_USE_IDS", "").lower() in ("1", "true", "yes")
     af_date_window_days: int = int(_env("AF_DATE_WINDOW_DAYS", "1"))
+    # Odds from other bookmakers (the "Match Winner" 1X2 bet). One request per match per refresh. The job
+    # spreads at most AF_ODDS_DAILY_BUDGET requests a day over the monitored matches, nearest kickoff first,
+    # and always leaves 15 requests of the day's cap for linking and scores. The API itself only refreshes
+    # its odds every 3 hours.
+    af_auto_odds: bool = _env("AF_AUTO_ODDS", "true").lower() in ("1", "true", "yes")
+    af_odds_daily_budget: int = int(_env("AF_ODDS_DAILY_BUDGET", "45"))
+    af_odds_job_interval_min: float = float(_env("AF_ODDS_JOB_INTERVAL_MIN", "20"))
     af_mock: bool = _env("AF_MOCK", "").lower() in ("1", "true", "yes")
     af_auto_results: bool = _env("AF_AUTO_RESULTS", "true").lower() in ("1", "true", "yes")
     af_results_interval_min: float = float(_env("AF_RESULTS_INTERVAL_MIN", "60"))

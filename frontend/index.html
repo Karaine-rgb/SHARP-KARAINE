@@ -63,6 +63,7 @@
       <span id="af-tools" class="af-tools hidden">
         <button id="btn-af-link" class="btn btn-ghost" title="Match this round's matches to API-Football fixtures">Link fixtures</button>
         <button id="btn-af-scores" class="btn btn-ghost" title="Fetch final scores from API-Football for linked matches">Fetch scores</button>
+        <button id="btn-af-odds" class="btn btn-ghost" title="Fetch other bookmakers' odds from API-Football for linked matches that are due">Fetch odds</button>
       </span>
     </div>
     <section id="scorecard" class="scorecard" aria-label="Signal scorecard">
@@ -202,6 +203,19 @@
     </div>
 
     <section id="dd-cards" class="cards"></section>
+
+    <section id="dd-odds" class="odds-section hidden">
+      <h3>Other bookmakers <span class="pill-experimental">API-Football</span></h3>
+      <p class="dim small">
+        1X2 prices from other bookmakers next to Pinnacle's fair price. API-Football refreshes its odds only
+        about every 3 hours, so each bookmaker is compared with Pinnacle as it stood at the time of that
+        update, not with Pinnacle's latest price. "Edge" is the bookmaker's price times Pinnacle's fair
+        probability minus 1: positive means it pays more than Pinnacle's own fair price. Descriptive only;
+        it has not been shown to predict results.
+      </p>
+      <div class="odds-head"><span id="odds-status" class="small dim"></span> <button id="odds-fetch" class="btn btn-ghost btn-sm">Fetch odds now (1 request)</button></div>
+      <div id="odds-body"></div>
+    </section>
 
     <section class="margin-section">
       <h3>Margin distribution over time</h3>
