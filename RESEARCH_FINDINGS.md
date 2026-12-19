@@ -795,5 +795,14 @@ rows are no longer stored since nothing reads them.
   product to build from what we actually know - a risk-management aid
   rather than a win-picker.
 
+## 16. What Pinnacle's 1X2 price follows: strength, overall form or home/away form
+
+Checked on 58 real upcoming matches (one weekend, five top leagues) with BSD ratings and form. BSD's team rating
+alone explains 91% of the variation in Pinnacle's logit expected score (correlation 0.95). Overall form (R² 0.43)
+and home/away form (0.50) look informative on their own only because they correlate with strength; added to the
+rating neither has a detectable coefficient (t between -1.5 and -0.1). The idea that a team poor in general but
+strong at home is priced above its form is not supported in this sample; the sample is small and may be too weak
+to see a small effect. Details, caveats and how to repeat it: `backtest/results/price_vs_strength.md`.
+
 *Last updated from a backtesting session covering up to 175 real Megajackpot
 matches across eight September and October 2026 rounds.*
