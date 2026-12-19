@@ -76,6 +76,12 @@ Per-bookmaker odds are a paid add-on and are **not** used.
   combining BSD's full squad list (which has return dates) with the per-match unavailable list from its lineups
   endpoint (3 requests per refresh), and the lineups themselves (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
   listed at the first check are not marked "new". The squad list is the club's current state, not specific to the match.
+- **Margin charts for all three markets**: the "Margin distribution over time" section now opens on **All three side by side**:
+  a table and one chart comparing the total margin of 1X2, the Asian handicap and the goal total (open, latest, range, line
+  and number of line changes), then, per market, the same two charts as before (margin per pick and total in percentage points;
+  each pick's share of the total). On the handicap and total charts a grey square marks every change of the line, because a
+  moved line changes what is being priced. The Market selector still shows one market at a time, larger. Descriptive only
+  (RESEARCH_FINDINGS.md section 14 found no predictive value in the margin split).
 - **Team-news markers on the 1X2 fair-probability chart**: on each team's own line, a grey square for the
   absences already listed at the first check, a red arrow for newly listed absences and a green arrow for players
   who left the list, with the names under the chart. The time is when this tool *noticed* the change (news is read

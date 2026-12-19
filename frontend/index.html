@@ -282,24 +282,52 @@
         Pinnacle's margin (overround) and how it is spread across each pick. A pick's margin is its
         price-implied probability minus its de-vigged fair probability, in percentage points; the
         picks add up to the total margin. The second chart shows each pick's share of that total.
+        <strong>All three markets side by side</strong> shows 1X2, the Asian handicap and the goal total together,
+        with one chart comparing their total margins; pick a single market for a bigger view.
         Descriptive only: the split is computed from the prices with the same power de-vig as the
         fair probabilities, so it is fixed by the prices rather than a separate signal, and a
         backtests on up to 175 matches found no predictive value in it (RESEARCH_FINDINGS.md section 14). For the AH and total markets the
-        line itself can move, which changes what is being priced.
+        line itself can move, which changes what is being priced: grey squares on the margin chart mark each line change.
       </p>
       <div class="margin-controls">
         <label>Market
           <select id="margin-market">
+            <option value="all">All three side by side</option>
             <option value="moneyline_main">1X2</option>
             <option value="spread_main">Asian handicap</option>
             <option value="total_main">Total goals</option>
           </select>
         </label>
       </div>
-      <div id="margin-summary" class="small"></div>
-      <div class="chart-grid">
-        <div class="chart-block"><h4>Margin per pick and total (pp)</h4><div class="chart-legend" id="legend-margin-pp"></div><div id="chart-margin-pp" class="chart"></div></div>
-        <div class="chart-block"><h4>Share of the total margin by pick (%)</h4><div class="chart-legend" id="legend-margin-share"></div><div id="chart-margin-share" class="chart"></div></div>
+      <div id="margin-single" class="hidden">
+        <div id="margin-summary" class="small"></div>
+        <div class="chart-grid">
+          <div class="chart-block"><h4>Margin per pick and total (pp)</h4><div class="chart-legend" id="legend-margin-pp"></div><div id="chart-margin-pp" class="chart"></div></div>
+          <div class="chart-block"><h4>Share of the total margin by pick (%)</h4><div class="chart-legend" id="legend-margin-share"></div><div id="chart-margin-share" class="chart"></div></div>
+        </div>
+      </div>
+      <div id="margin-all">
+        <div id="margin-compare-table"></div>
+        <div class="chart-block margin-compare">
+          <h4>Total margin by market (%)</h4><div class="chart-legend" id="legend-margin-compare"></div><div id="chart-margin-compare" class="chart"></div>
+        </div>
+        <div class="margin-all-grid">
+          <div class="margin-col">
+            <h4 class="margin-col-title">1X2</h4><div id="summary-m-1x2" class="small margin-col-summary"></div>
+            <div class="chart-block"><h4>Margin per pick and total (pp)</h4><div class="chart-legend" id="legend-m-pp-1x2"></div><div id="chart-m-pp-1x2" class="chart"></div></div>
+            <div class="chart-block"><h4>Share of the total margin (%)</h4><div class="chart-legend" id="legend-m-share-1x2"></div><div id="chart-m-share-1x2" class="chart"></div></div>
+          </div>
+          <div class="margin-col">
+            <h4 class="margin-col-title">Asian handicap</h4><div id="summary-m-ah" class="small margin-col-summary"></div>
+            <div class="chart-block"><h4>Margin per pick and total (pp)</h4><div class="chart-legend" id="legend-m-pp-ah"></div><div id="chart-m-pp-ah" class="chart"></div></div>
+            <div class="chart-block"><h4>Share of the total margin (%)</h4><div class="chart-legend" id="legend-m-share-ah"></div><div id="chart-m-share-ah" class="chart"></div></div>
+          </div>
+          <div class="margin-col">
+            <h4 class="margin-col-title">Total goals</h4><div id="summary-m-tot" class="small margin-col-summary"></div>
+            <div class="chart-block"><h4>Margin per pick and total (pp)</h4><div class="chart-legend" id="legend-m-pp-tot"></div><div id="chart-m-pp-tot" class="chart"></div></div>
+            <div class="chart-block"><h4>Share of the total margin (%)</h4><div class="chart-legend" id="legend-m-share-tot"></div><div id="chart-m-share-tot" class="chart"></div></div>
+          </div>
+        </div>
       </div>
     </section>
 

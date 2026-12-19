@@ -1827,18 +1827,49 @@ function destroyMarginCharts() {
   marginCharts = [];
 }
 
-function renderMarginCharts() {
-  if (!marginDetail || typeof LightweightCharts === "undefined") return;
-  destroyMarginCharts();
-  const market = document.getElementById("margin-market").value;
+const MARGIN_VIEWS = [
+  { market: "moneyline_main", id: "1x2", name: "1X2", color: "#bf5af2" },
+  { market: "spread_main", id: "ah", name: "Asian handicap", color: "#38d6ff" },
+  { market: "total_main", id: "tot", name: "Total goals", color: "#ffd60a" },
+];
+const MARGIN_MARKET_NAMES = { moneyline_main: "1X2", spread_main: "Asian handicap", total_main: "Total goals" };
+
+// The AH and goal-total lines can move, which changes what is being priced; one marker per change on the margin chart.
+function lineChangeMarkers(series, market) {
+  if (!MARGIN_MARKETS[market].hasLine) return [];
+  const out = [];
+  let prev = null;
+  for (const s of series || []) {
+    if (s.status === "suspended" || s.home_points == null) continue;
+    const v = Number(s.home_points);
+    if (prev !== null && v !== prev) {
+      out.push({ time: toUnixSeconds(s.captured_at), position: "belowBar", color: "#8fa8c8", shape: "square", text: `${prev > 0 && market === "spread_main" ? "+" : ""}${prev} → ${v > 0 && market === "spread_main" ? "+" : ""}${v}` });
+    }
+    prev = v;
+  }
+  return out;
+}
+
+function lineSummary(series) {
+  const pts = (series || []).filter((s) => s.status !== "suspended" && s.home_points != null).map((s) => Number(s.home_points));
+  if (!pts.length) return null;
+  let changes = 0;
+  for (let i = 1; i < pts.length; i++) if (pts[i] !== pts[i - 1]) changes++;
+  return { first: pts[0], last: pts[pts.length - 1], changes };
+}
+
+// Draws one market's two margin charts (margin per pick and total; share of the total) into the given element ids.
+function drawMarginPair(market, ids, color) {
   const cfg = MARGIN_MARKETS[market];
-  const rows = computeMarginRows((marginDetail.series || {})[market], market);
-  const summary = document.getElementById("margin-summary");
+  const series = (marginDetail.series || {})[market];
+  const rows = computeMarginRows(series, market);
+  const summary = document.getElementById(ids.summary);
   const home = marginDetail.matchup.home_team;
   const away = marginDetail.matchup.away_team;
   const cutoffs = marginDetail.betslip_cutoffs;
-  const ppFmt = (v) => `${Number(v).toFixed(2)}pp`;
   const sharePctFmt = (v) => `${Number(v).toFixed(1)}%`;
+  const ls = lineSummary(series);
+  const lineText = ls ? ` · line ${ls.first} → ${ls.last} (${ls.changes} change${ls.changes === 1 ? "" : "s"})` : "";
 
   if (rows.length === 0) {
     summary.textContent = "No usable snapshots for this market yet.";
@@ -1847,27 +1878,78 @@ function renderMarginCharts() {
     const last = rows[rows.length - 1];
     const sh = (r, i) => (r[`share_${i}`] == null ? "—" : `${r[`share_${i}`].toFixed(1)}%`);
     summary.textContent =
-      `Total margin ${first.total.toFixed(2)}% at open → ${last.total.toFixed(2)}% latest · ` +
+      `Total margin ${first.total.toFixed(2)}% at open → ${last.total.toFixed(2)}% latest${cfg.hasLine ? lineText : ""} · ` +
       cfg.picks.map((p, i) => `${p.label(home, away)} share ${sh(first, i)} → ${sh(last, i)}`).join(" · ");
   }
 
-  const c1 = makeChart("chart-margin-pp", marginCharts);
-  const sTotal = lineOn(c1, toSeriesData(rows, "total"), COLOR_LINE);
+  const c1 = makeChart(ids.pp, marginCharts);
+  const sTotal = lineOn(c1, toSeriesData(rows, "total"), color || COLOR_LINE);
   cfg.picks.forEach((p, i) => lineOn(c1, toSeriesData(rows, `pp_${i}`), p.color));
-  sTotal.setMarkers(cutoffMarkers(rows, "total", cutoffs, (v) => `${Number(v).toFixed(2)}%`));
-  setLegend("legend-margin-pp", [
-    { color: COLOR_LINE, label: "Total margin (%)" },
+  const markers = [...cutoffMarkers(rows, "total", cutoffs, (v) => `${Number(v).toFixed(2)}%`), ...lineChangeMarkers(series, market)].sort((a, b) => a.time - b.time);
+  try {
+    sTotal.setMarkers(markers);
+  } catch (err) {
+    /* a marker outside the plotted range is simply not drawn */
+  }
+  setLegend(ids.legendPp, [
+    { color: color || COLOR_LINE, label: "Total margin (%)" },
     ...cfg.picks.map((p) => ({ color: p.color, label: `${p.label(home, away)} margin (pp)` })),
   ]);
 
-  const c2 = makeChart("chart-margin-share", marginCharts);
+  const c2 = makeChart(ids.share, marginCharts);
   let firstShare = null;
   cfg.picks.forEach((p, i) => {
     const s = lineOn(c2, toSeriesData(rows, `share_${i}`), p.color);
     if (i === 0) firstShare = s;
   });
   if (firstShare) firstShare.setMarkers(cutoffMarkers(rows, "share_0", cutoffs, sharePctFmt));
-  setLegend("legend-margin-share", cfg.picks.map((p) => ({ color: p.color, label: p.label(home, away) })));
+  setLegend(ids.legendShare, cfg.picks.map((p) => ({ color: p.color, label: p.label(home, away) })));
+  return { rows, line: ls };
+}
+
+// One chart with the total margin of all three markets, and a small table of how each moved.
+function drawMarginCompare(results) {
+  const c = makeChart("chart-margin-compare", marginCharts);
+  const entries = [];
+  for (const v of MARGIN_VIEWS) {
+    const r = results[v.market];
+    if (r && r.rows.length) {
+      lineOn(c, toSeriesData(r.rows, "total"), v.color);
+      entries.push({ color: v.color, label: `${v.name} total margin (%)` });
+    }
+  }
+  setLegend("legend-margin-compare", entries);
+  const body = MARGIN_VIEWS.map((v) => {
+    const r = results[v.market];
+    if (!r || !r.rows.length) return `<tr><td data-label="Market" class="odds-book">${v.name}</td><td colspan="4" class="dim">No usable snapshots yet</td></tr>`;
+    const t = r.rows.map((x) => x.total);
+    const first = t[0];
+    const last = t[t.length - 1];
+    const line = r.line ? `${r.line.first} → ${r.line.last} (${r.line.changes})` : "—";
+    return `<tr><td data-label="Market" class="odds-book"><span class="dot" style="background:${v.color}"></span> ${v.name}</td>
+      <td data-label="Open" class="odds-num">${first.toFixed(2)}%</td><td data-label="Latest" class="odds-num">${last.toFixed(2)}% <span class="odds-edge dim">${last - first >= 0 ? "+" : "−"}${Math.abs(last - first).toFixed(2)}</span></td>
+      <td data-label="Range" class="odds-num">${Math.min(...t).toFixed(2)}–${Math.max(...t).toFixed(2)}%</td><td data-label="Line (changes)" class="odds-num">${line}</td></tr>`;
+  }).join("");
+  document.getElementById("margin-compare-table").innerHTML =
+    `<table class="odds-table margin-compare-table"><thead><tr><th>Market</th><th>Open</th><th>Latest</th><th>Range</th><th>Line (changes)</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
+function renderMarginCharts() {
+  if (!marginDetail || typeof LightweightCharts === "undefined") return;
+  destroyMarginCharts();
+  const choice = document.getElementById("margin-market").value;
+  const all = choice === "all";
+  document.getElementById("margin-all").classList.toggle("hidden", !all);       // visible before drawing: a hidden chart has no width
+  document.getElementById("margin-single").classList.toggle("hidden", all);
+  if (all) {
+    const results = {};
+    for (const v of MARGIN_VIEWS) {
+      results[v.market] = drawMarginPair(v.market, { pp: `chart-m-pp-${v.id}`, share: `chart-m-share-${v.id}`, legendPp: `legend-m-pp-${v.id}`, legendShare: `legend-m-share-${v.id}`, summary: `summary-m-${v.id}` }, v.color);
+    }
+    drawMarginCompare(results);
+  } else {
+    drawMarginPair(choice, { pp: "chart-margin-pp", share: "chart-margin-share", legendPp: "legend-margin-pp", legendShare: "legend-margin-share", summary: "margin-summary" });
+  }
 }
 
 document.getElementById("margin-market").onchange = renderMarginCharts;
