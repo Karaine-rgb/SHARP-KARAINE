@@ -937,6 +937,8 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .odds-table th, .odds-table td { padding: 7px 8px; white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 .odds-table tbody tr { cursor: default; }
 .odds-num { text-align: right; font-variant-numeric: tabular-nums; }
+.odds-table th { text-align: left; }
+.odds-table th:not(:first-child) { text-align: right; }          /* numeric columns: the header sits over the right-aligned values */
 .odds-num strong { display: block; }
 .odds-best strong { color: var(--accent); text-shadow: 0 0 10px rgba(45, 255, 160, 0.4); }
 .odds-edge { display: block; font-size: 11px; }
