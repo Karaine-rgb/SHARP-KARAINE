@@ -234,17 +234,18 @@ SQUAD_AWAY = {"team_id": 2, "players": [{"id": 7, "name": "Banned Away", "positi
 async def test_refresh_news_reads_both_squads_and_the_lineups_then_stores_them(setup):
     served = Served(squads={11: SQUAD_HOME, 12: SQUAD_AWAY},
                     lineups={5: {"event_id": 5, "lineup_status": "predicted", "updated_at": "2026-12-19T10:00:00Z",
-                                 "lineups": {"home": {"formation": "4-3-3", "players": [{"name": "A"}], "substitutes": []}, "away": None}, "unavailable_players": {"home": [], "away": []}}})
+                                 "lineups": {"home": {"formation": "4-3-3", "players": [{"name": "A"}], "substitutes": []}, "away": None},
+                                 "unavailable_players": {"home": [{"id": 8, "name": "Long Term", "status": "injured", "reason": "Achilles"}], "away": []}}})
     client, db = setup(served)
     db.link_row = {"event_id": 5, "home_team_id": 11, "away_team_id": 12}
     out = await bsd_service.refresh_news(1)
-    assert out["requests_used"] == 3 and out["absent"] == {"home": 1, "away": 1} and out["lineup_status"] == "predicted" and out["errors"] == []
+    assert out["requests_used"] == 3 and out["absent"] == {"home": 2, "away": 1} and out["lineup_status"] == "predicted" and out["errors"] == []
     assert [c.split("?")[0] for c in served.calls] == ["teams/11/squad", "teams/12/squad", "events/5/lineups"]
-    assert "played_within_days=90" in served.calls[0]
+    assert served.calls[0] == "teams/11/squad"                                    # unfiltered: the played_within_days filter drops long-term injured players
     names = {p[2]: (p[1], p[5]) for p in writes(db, "insert into bsd_absences")}
-    assert names == {5: ("home", "injured"), 7: ("away", "suspended")}
+    assert names == {5: ("home", "injured"), 8: ("home", "injured"), 7: ("away", "suspended")}     # 8 is named only by the lineups list
     gone = writes(db, "update bsd_absences set gone_at")
-    assert [(p[1], p[2]) for p in gone] == [("home", [5]), ("away", [7])]         # everyone not in the current list is marked as back
+    assert [(p[1], sorted(p[2])) for p in gone] == [("home", [5, 8]), ("away", [7])]   # everyone not in the current list is marked as back
     stored = writes(db, "insert into bsd_lineups")[0]
     assert stored[1] == "predicted" and json.loads(stored[3])["home"]["formation"] == "4-3-3"
     assert writes(db, "update bsd_event_links set news_checked_at")
@@ -257,6 +258,7 @@ async def test_a_failing_squad_does_not_lose_the_rest(setup):
     db.link_row = {"event_id": 5, "home_team_id": 11, "away_team_id": 12}
     out = await bsd_service.refresh_news(1)
     assert out["absent"] == {"home": None, "away": 1} and "home squad" in out["errors"][0] and out["lineup_status"] == "unavailable"
+    assert [p[1] for p in writes(db, "update bsd_absences set gone_at")] == ["away"]    # the side whose squad could not be read is never marked "back"
     with pytest.raises(LookupError):
         db.link_row = None
         await bsd_service.refresh_news(1)

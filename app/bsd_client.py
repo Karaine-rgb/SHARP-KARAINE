@@ -114,7 +114,8 @@ class BsdClient:
         return await self.get(f"events/{int(event_id)}/lineups")
 
     async def team_squad(self, team_id: int) -> dict:
-        return await self.get(f"teams/{int(team_id)}/squad", {"played_within_days": 90})
+        # unfiltered: BSD's optional played_within_days filter drops long-term injured players (checked live)
+        return await self.get(f"teams/{int(team_id)}/squad")
 
 
 budget = RequestBudget(settings.bsd_daily_cap, settings.bsd_minute_cap, settings.bsd_plan_limit)

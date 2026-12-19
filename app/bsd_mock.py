@@ -61,7 +61,7 @@ def handler(request: httpx.Request) -> httpx.Response:
                                             "players": [{"id": i, "name": f"Home Player {i}", "position": "M", "jersey_number": i} for i in range(1, 12)], "substitutes": []},
                                    "away": {"team_id": eid * 10 + 2, "team_name": "Away", "formation": "4-4-2", "confidence": 0.6,
                                             "players": [{"id": 100 + i, "name": f"Away Player {i}", "position": "M", "jersey_number": i} for i in range(1, 12)], "substitutes": []}},
-                       "unavailable_players": {"home": [], "away": []}})
+                       "unavailable_players": {"home": [{"id": eid * 100 + 9, "name": "Mock Winger", "status": "injured", "reason": "Muscle Injury"}], "away": []}})
         ev = _SEEN.get(eid)
         if ev is None:
             return httpx.Response(404, json={"error": True, "status": 404, "detail": "Not found."})

@@ -27,7 +27,7 @@ def test_lineups_confirmed_predicted_and_unavailable():
             "unavailable_players": {"home": [{"id": 1, "name": "Hurt", "status": "injured", "reason": "Muscle Injury"}], "away": []}}
     out = bsd_news.parse_lineups(resp)
     assert out["status"] == "predicted" and out["home"]["formation"] == "4-3-3" and out["home"]["starters"][0] == {"name": "Alisson", "position": "G", "number": 1}
-    assert out["unavailable"]["home"] == [{"name": "Hurt", "status": "injured", "reason": "Muscle Injury"}] and out["unavailable"]["away"] == []
+    assert out["unavailable"]["home"] == [{"id": 1, "name": "Hurt", "status": "injured", "reason": "Muscle Injury"}] and out["unavailable"]["away"] == []
     empty = bsd_news.parse_lineups({"event_id": 1, "lineup_status": "unavailable", "lineups": None, "unavailable_players": None, "updated_at": None})
     assert empty["status"] == "unavailable" and empty["home"] is None and empty["unavailable"] == {"home": [], "away": []}
 
@@ -91,3 +91,19 @@ def test_plan_respects_the_budget_and_per_run_limit():
     assert len(bsd_odds.plan_refresh(matches, NOW, 3)) == 3 and len(bsd_odds.plan_refresh(matches, NOW, 50, max_n=4)) == 4
     assert bsd_odds.plan_refresh(matches, NOW, 0) == []
     assert [x["matchup_id"] for x in bsd_odds.plan_refresh([m(1, 9, None), m(2, 1, None)], NOW, 5)] == [2, 1]
+
+
+def test_merge_keeps_the_squad_entry_and_adds_players_only_the_lineups_list_names():
+    squad = bsd_news.parse_squad_absences(SQUAD)
+    lineup = [{"id": 325, "name": "Virgil van Dijk", "status": "injured", "reason": "something else"},     # same player: the squad entry (with a return date) wins
+              {"id": 730, "name": "Richarlison", "status": "injured", "reason": "coach_decision"},
+              {"id": None, "name": "No Id Player", "status": "suspended", "reason": "red card"},
+              {"id": 9, "name": "Odd Status", "status": "banana", "reason": ""}]
+    merged = {a["name"]: a for a in bsd_news.merge_absences(squad, lineup)}
+    assert set(merged) == {"Virgil van Dijk", "Giovanni Leoni", "Ryan Gravenberch", "Richarlison", "No Id Player", "Odd Status"}
+    assert merged["Virgil van Dijk"]["expected_return"] == date(2026, 12, 23) and merged["Virgil van Dijk"]["availability"] == "doubtful"
+    assert merged["Richarlison"]["injury_type"] == "coach_decision" and merged["Richarlison"]["expected_return"] is None
+    assert merged["No Id Player"]["player_id"] < 0 and merged["No Id Player"]["availability"] == "suspended"
+    assert merged["Odd Status"]["availability"] == "injured"
+    again = {a["name"]: a for a in bsd_news.merge_absences([], lineup)}
+    assert again["No Id Player"]["player_id"] == merged["No Id Player"]["player_id"]            # the stand-in id is stable across fetches

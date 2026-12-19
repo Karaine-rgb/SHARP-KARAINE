@@ -1,6 +1,7 @@
 """Team news from BSD: players who are out (squad availability) and the lineups. Pure parsing."""
 from __future__ import annotations
 
+import zlib
 from datetime import date, datetime
 
 ABSENT = ("injured", "doubtful", "suspended")
@@ -47,8 +48,25 @@ def parse_lineups(resp: dict) -> dict:
     un = resp.get("unavailable_players") or {}
 
     def absent(rows):
-        return [{"name": r.get("name") or r.get("short_name") or "?", "status": r.get("status") or "", "reason": r.get("reason") or ""} for r in rows or []]
+        return [{"id": r.get("id"), "name": r.get("name") or r.get("short_name") or "?", "status": r.get("status") or "", "reason": r.get("reason") or ""} for r in rows or []]
 
     return {"status": resp.get("lineup_status") or "unavailable", "updated_at": resp.get("updated_at"),
             "home": _side(lineups.get("home")), "away": _side(lineups.get("away")),
             "unavailable": {"home": absent(un.get("home")), "away": absent(un.get("away"))}}
+
+
+def merge_absences(squad: list[dict], lineup_unavailable: list[dict]) -> list[dict]:
+    """One side's list of players who are out: the squad's availability (has expected return dates) plus the
+    lineups endpoint's per-match unavailable list (which can name players the squad list shows differently, with
+    the reason BSD gives, e.g. a coach's decision). Keyed by player id; the squad entry wins when both have one."""
+    out = {a["player_id"]: a for a in squad}
+    for u in lineup_unavailable or []:
+        pid = u.get("id")
+        if pid is None:
+            pid = -(zlib.crc32((u.get("name") or "?").lower().encode()) or 1)        # no id given: a stable negative stand-in
+        if pid in out:
+            continue
+        status = str(u.get("status") or "injured").lower()
+        out[pid] = {"player_id": int(pid), "name": u.get("name") or "?", "position": "", "availability": status if status in ABSENT else "injured",
+                    "injury_type": u.get("reason") or "", "expected_return": None}
+    return list(out.values())

@@ -62,17 +62,19 @@ the raw data as a dataset, feed or API; the token is the only credential checked
 mentioned); gambling use is acknowledged and its legality is your responsibility. Keep the dashboard private.
 Per-bookmaker odds are a paid add-on and are **not** used.
 
-- **Link matches** (round bar): reads each match day's events (a day is 1-3 requests) and pairs them with your
+- **Link matches** (round bar): reads each match day's events (a day is usually one request) and pairs them with your
   Pinnacle matches by team names and kickoff time. Only clear matches are linked automatically; the rest are left
-  for you: open the match and use **Find event**. The matching was checked on real Pinnacle names from the top five
-  leagues and on example names; smaller leagues are untested.
+  for you: open the match and use **Find event**. Checked live on a weekend of real Pinnacle matches from the top five
+  leagues: 33 of 34 linked automatically and correctly; the one left for a person was "Racing Santander" against BSD's
+  "Real Racing Club". Smaller leagues have not been tried.
 - **Fetch scores** (round bar, and automatically for linked matches that should have finished): one request per
   match. A score you typed is never overwritten (a different BSD score is reported as a conflict). Matches that went
   to **extra time are not filled in**: BSD documents `home_score` as "goals at full time" next to a separate
   extra-time score and does not say whether it includes extra time, and the jackpot is settled on 90 minutes, so you
   type those. Postponed or cancelled matches are reported.
-- **Team news** (match panel): both squads' availability (injured / doubtful / suspended, reason, expected return)
-  and the lineups (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
+- **Team news** (match panel): who is out at each club (injured / doubtful / suspended, reason, expected return),
+  combining BSD's full squad list (which has return dates) with the per-match unavailable list from its lineups
+  endpoint (3 requests per refresh), and the lineups themselves (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
   listed at the first check are not marked "new". The squad list is the club's current state, not specific to the match.
 - **Consensus odds vs Pinnacle** (match panel): BSD's free tier gives one consensus price (it does not name the
   bookmakers). It is compared with Pinnacle's fair price as it stood when the consensus last changed, with the edge

@@ -237,7 +237,7 @@ async def fetch_results(round_label: str | None = None, include_typed: bool = Fa
 
 
 # ------------------------------------------------------------------------------------------ team news
-async def _store_absences(matchup_id: int, side: str, current: list[dict]) -> None:
+async def _store_absences(matchup_id: int, side: str, current: list[dict], mark_gone: bool = True) -> None:
     for a in current:
         await db.execute(
             """insert into bsd_absences (matchup_id, side, player_id, name, position, availability, injury_type, expected_return)
@@ -246,32 +246,33 @@ async def _store_absences(matchup_id: int, side: str, current: list[dict]) -> No
                  availability = excluded.availability, injury_type = excluded.injury_type, expected_return = excluded.expected_return,
                  last_seen = now(), gone_at = null""",
             matchup_id, side, a["player_id"], a["name"], a["position"], a["availability"], a["injury_type"], a["expected_return"])
-    await db.execute(
-        "update bsd_absences set gone_at = now() where matchup_id = $1 and side = $2 and gone_at is null and player_id <> all($3::int[])",
-        matchup_id, side, [a["player_id"] for a in current])
+    if mark_gone:
+        await db.execute(
+            "update bsd_absences set gone_at = now() where matchup_id = $1 and side = $2 and gone_at is null and player_id <> all($3::bigint[])",
+            matchup_id, side, [a["player_id"] for a in current])
 
 
 async def refresh_news(matchup_id: int) -> dict:
-    """Read both squads (who is out) and the lineups of one linked match: 3 requests."""
-    link = await db.fetchrow(
-        "select l.event_id, l.home_team_id, l.away_team_id from bsd_event_links l where l.matchup_id = $1", matchup_id)
+    """Read both squads (availability with return dates) and the lineups (per-match unavailable list and the
+    lineups themselves) of one linked match: 3 requests. A side whose squad could not be read is only added to,
+    never marked as 'back', since half the picture cannot show who has returned."""
+    link = await db.fetchrow("select l.event_id, l.home_team_id, l.away_team_id from bsd_event_links l where l.matchup_id = $1", matchup_id)
     if link is None:
         raise LookupError("link the match to a BSD event first")
     b = _client().budget
     before = b.used_today
     out = {"absent": {"home": None, "away": None}, "lineup_status": None, "errors": []}
+    squads: dict[str, list[dict] | None] = {"home": None, "away": None}
     for side, tid in (("home", link["home_team_id"]), ("away", link["away_team_id"])):
         if not tid:
             continue
         try:
-            current = bsd_news.parse_squad_absences(await _client().team_squad(tid))
+            squads[side] = bsd_news.parse_squad_absences(await _client().team_squad(tid))
         except BudgetExceeded:
             raise
         except BsdError as exc:
             out["errors"].append(f"{side} squad: {exc}")
-            continue
-        await _store_absences(matchup_id, side, current)
-        out["absent"][side] = len(current)
+    lineups = None
     try:
         lineups = bsd_news.parse_lineups(await _client().event_lineups(link["event_id"]))
         await db.execute(
@@ -283,6 +284,14 @@ async def refresh_news(matchup_id: int) -> dict:
         raise
     except BsdError as exc:
         out["errors"].append(f"lineups: {exc}")
+    for side in ("home", "away"):
+        squad = squads[side]
+        extra = lineups["unavailable"][side] if lineups else []
+        if squad is None and not extra:
+            continue
+        current = bsd_news.merge_absences(squad or [], extra)
+        await _store_absences(matchup_id, side, current, mark_gone=squad is not None and lineups is not None)
+        out["absent"][side] = len(current)
     await db.execute("update bsd_event_links set news_checked_at = now() where matchup_id = $1", matchup_id)
     out["requests_used"] = b.used_today - before
     return out
