@@ -305,13 +305,16 @@ WRITER_REPLY = "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in th
 
 class FakeDB:
     def __init__(self):
-        self.inserted = []
+        self.inserted, self.executed = [], []
+
+    async def execute(self, query, *p):
+        self.executed.append((" ".join(query.split()), p))
 
     async def fetchrow(self, query, *p):
         q = " ".join(query.split())
         if q.startswith("insert into ai_briefs"):
             self.inserted.append(p)
-            return {"created_at": NOW}
+            return {"created_at": NOW, "id": 11}
         if "from ai_briefs" in q:
             return {"created_at": NOW, "model": "m", "answer": "A", "sources": json.dumps([{"n": 1}]), "usage": "{}", "notes": "n"} if self.inserted else None
         if "from bsd_context" in q:
@@ -583,3 +586,15 @@ async def test_an_empty_reply_is_retried_once_with_light_reasoning(wired):
     out = await match_brief.run_ask(7)
     assert seen == ["low", "medium", "low"] and out["answer"].startswith("**Team news**")      # reader low; writer medium came back empty, retried low
     assert (await wired["gl"].snapshot())["used"] == 3
+
+
+@pytest.mark.asyncio
+async def test_only_the_latest_answer_per_match_is_kept(wired, monkeypatch):
+    await match_brief.run_ask(7)
+    assert wired["db"].executed == [("delete from ai_briefs where matchup_id = $1 and id <> $2", (7, 11))]       # everything but the new row goes
+
+    async def boom(query, *p):
+        raise RuntimeError("delete failed")
+    monkeypatch.setattr(wired["db"], "execute", boom)
+    out = await match_brief.run_ask(7)
+    assert out["stored"] is True and out["answer"]                         # the new answer is saved even if cleaning up older ones failed

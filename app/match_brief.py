@@ -414,6 +414,23 @@ def _cited(text: str) -> set[int]:
     return {int(n) for n in re.findall(r"\[(\d{1,2})\]", text)}
 
 
+async def store_brief(matchup_id: int, model: str, answer: str, sources: list, queries: list, usage: dict, notes: str) -> str | None:
+    """Save an answer and keep only the latest one per match (older ones are deleted, so storage cannot grow with every click).
+    Returns the saved time, or None if it could not be saved (the caller still shows the answer)."""
+    try:
+        row = await db.fetchrow(
+            """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage, notes) values ($1,$2,$3,$4,$5,$6,$7) returning created_at, id""",
+            matchup_id, model, answer, json.dumps(sources), json.dumps(queries), json.dumps(usage), notes)
+    except Exception:                # the answer cost credits: show it even if it could not be stored
+        logger.exception("could not store the AI answer for %s", matchup_id)
+        return None
+    try:
+        await db.execute("delete from ai_briefs where matchup_id = $1 and id <> $2", matchup_id, row["id"])
+    except Exception:
+        logger.exception("could not remove older AI answers for %s", matchup_id)
+    return row["created_at"].isoformat() if row else None
+
+
 async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dict:
     """The research run described above. One at a time. Raises AiError with a message meant for the user."""
     if not web_search.client.configured:
@@ -512,14 +529,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
                    for d in docs.values()]
         usage = {"reader": rd.get("usage"), "writer": out.get("usage")}
-        created = None
-        try:
-            row = await db.fetchrow(
-                """insert into ai_briefs (matchup_id, model, answer, sources, queries, usage, notes) values ($1,$2,$3,$4,$5,$6,$7) returning created_at""",
-                matchup_id, out["model"], answer, json.dumps(sources), json.dumps([q["q"] for q in plan] + followups), json.dumps(usage), notes)
-            created = row["created_at"].isoformat() if row else None
-        except Exception:                # the answer cost credits: show it even if it could not be stored
-            logger.exception("could not store the AI answer for %s", matchup_id)
+        created = await store_brief(matchup_id, out["model"], answer, sources, [q["q"] for q in plan] + followups, usage, notes)
         return {"answer": answer, "notes": notes, "sources": sources, "model": out["model"], "searches_used": credits, "pages_read": read, "followups": followups,
                 "search_errors": errors, "warnings": warnings + (["the answer was cut off at the model's length limit"] if out.get("truncated") else []), "usage": usage, "created_at": created or datetime.now(timezone.utc).isoformat(), "stored": created is not None}
 

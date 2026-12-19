@@ -141,7 +141,9 @@ lineups) into one text. The "retrieval" is plain database queries; there is no i
      to restate the data table, to put new information first, to keep every fact under its team, to label inferences and
      not to judge whether the price is right.
   Cost: about 10 Tavily credits (of 1,000 a month: roughly 100 runs), 2 Groq requests and 7-8K tokens (of 200,000 a day).
-  The answer, its notes and sources (cited ones first, full-read ones marked) are stored per match.
+  The answer, its notes and sources (cited ones first, full-read ones marked) are stored per match, **one answer per match**: saving a new one
+  deletes the older ones for that match (and the server deletes any extra ones left over at startup), so storage stays at one small row per match
+  however often you click.
   Needs `TAVILY_API_KEY` and `GROQ_API_KEY`; caps (`TAVILY_MONTHLY_CAP` 900, `GROQ_DAILY_CAP` 80, `GROQ_DAILY_TOKENS` 170,000)
   sit under the free allowances, every call is recorded in `ai_usage_log`, nothing is retried except one automatic
   retry with lighter reasoning if the model returns an empty reply, the run paces itself under Groq's per-minute token

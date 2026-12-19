@@ -253,6 +253,8 @@ BSD_DDL = [
     )
     """,
     "create index if not exists idx_ai_briefs_match on ai_briefs (matchup_id, created_at)",
+    # one saved answer per match: drop older ones left from before this rule (idempotent)
+    "delete from ai_briefs a using ai_briefs b where a.matchup_id = b.matchup_id and a.id < b.id",
 ]
 
 
