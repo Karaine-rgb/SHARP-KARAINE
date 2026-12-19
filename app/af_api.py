@@ -17,6 +17,8 @@ def _http(exc: Exception) -> HTTPException:
         return HTTPException(status_code=503, detail="API_FOOTBALL_KEY is not set on the server")
     if isinstance(exc, BudgetExceeded):
         return HTTPException(status_code=429, detail=str(exc))
+    if isinstance(exc, af_service.OutsideWindow):
+        return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, LookupError):
         return HTTPException(status_code=404, detail=str(exc))
     return HTTPException(status_code=502, detail=f"API-Football: {exc}")
@@ -77,6 +79,11 @@ async def link_remove(matchup_id: int):
     return {"ok": True}
 
 
+@router.get("/results/plan")
+async def results_plan(round_label: str):
+    return await af_service.results_plan(round_label)
+
+
 class ResultsBody(BaseModel):
     round_label: str
     include_typed: bool = False
@@ -85,6 +92,6 @@ class ResultsBody(BaseModel):
 @router.post("/results/fetch")
 async def results_fetch(body: ResultsBody):
     try:
-        return await af_service.fetch_results(body.round_label, include_typed=body.include_typed)
+        return await af_service.fetch_results(body.round_label, include_typed=body.include_typed, max_requests=25)
     except (AFError, BudgetExceeded, LookupError) as exc:
         raise _http(exc)

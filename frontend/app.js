@@ -645,8 +645,15 @@ document.getElementById("btn-af-link").onclick = async () => {
   if (!currentRound) return;
   try {
     const plan = await afCall(`/apifootball/link/plan?round_label=${encodeURIComponent(currentRound)}`);
+    const laterNote = plan.later
+      ? `${plan.later} match${plan.later === 1 ? " is" : "es are"} too far away for the free plan, which only looks up fixtures from yesterday to tomorrow. Link ${plan.later === 1 ? "it" : "those"} from ${plan.later_from}.`
+      : "";
     if (!plan.unlinked) {
       await askYesNo("Link fixtures", "Every match in this round is already linked to an API-Football fixture.", "OK", null);
+      return;
+    }
+    if (!plan.linkable) {
+      await askYesNo("Link fixtures", laterNote, "OK", null);
       return;
     }
     if (!plan.affordable) {
@@ -655,7 +662,7 @@ document.getElementById("btn-af-link").onclick = async () => {
     }
     const ok = await askYesNo(
       "Link fixtures",
-      `Match ${plan.unlinked} unlinked match${plan.unlinked === 1 ? "" : "es"} to API-Football fixtures.\nThis looks up ${plan.dates.length} match day${plan.dates.length === 1 ? "" : "s"} and uses ${plan.requests_needed} of your daily requests (${plan.budget_remaining} left today).`,
+      `Match ${plan.linkable} match${plan.linkable === 1 ? "" : "es"} to API-Football fixtures.\nThis looks up ${plan.dates.length} match day${plan.dates.length === 1 ? "" : "s"} and uses ${plan.requests_needed} of your daily requests (${plan.budget_remaining} left today).` + (laterNote ? `\n\n${laterNote}` : ""),
       "Link"
     );
     if (!ok) return;
@@ -665,6 +672,7 @@ document.getElementById("btn-af-link").onclick = async () => {
       lines.push("", `${rep.needs_manual.length} need a manual choice (open the match and use "Find fixture"):`);
       rep.needs_manual.forEach((m) => lines.push(`• ${m.home} v ${m.away} - ${m.why}`));
     }
+    if (rep.later && rep.later.length) lines.push("", `${rep.later.length} too far away to look up yet (from ${rep.later[0].link_from} for the first).`);
     if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
     await askYesNo("Link fixtures", lines.join("\n"), "OK", null);
   } catch (err) {
@@ -676,21 +684,28 @@ document.getElementById("btn-af-link").onclick = async () => {
 
 document.getElementById("btn-af-scores").onclick = async () => {
   if (!currentRound) return;
-  const ok = await askYesNo(
-    "Fetch scores",
-    "Ask API-Football for the final (90-minute) score of every linked match in this round that should have finished.\nScores you typed yourself are never overwritten.\nUses 1 request per 20 matches (usually 1).",
-    "Fetch"
-  );
-  if (!ok) return;
   try {
+    const plan = await afCall(`/apifootball/results/plan?round_label=${encodeURIComponent(currentRound)}`);
+    if (!plan.due) {
+      await askYesNo("Fetch scores", "Nothing to fetch: every linked match that should have finished already has a score (or none are linked yet).", "OK", null);
+      return;
+    }
+    const ok = await askYesNo(
+      "Fetch scores",
+      `${plan.due} linked match${plan.due === 1 ? "" : "es"} should have finished.\n` +
+        (plan.one_per_match ? `The free plan needs 1 request per match, so this uses ${plan.requests_needed} of your daily requests` : `This uses ${plan.requests_needed} of your daily requests`) +
+        ` (${plan.budget_remaining} left today)` + (plan.minutes > 1 ? `, and takes about ${plan.minutes} minutes because of the per-minute limit.` : ".") +
+        "\nScores you typed yourself are never overwritten.",
+      "Fetch"
+    );
+    if (!ok) return;
     const rep = await afCall("/apifootball/results/fetch", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
-    const lines = [];
-    if (!rep.checked) lines.push("Nothing to fetch: every linked match that has finished already has a score.");
-    else lines.push(`Checked ${rep.checked}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`);
+    const lines = [`Checked ${rep.checked}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
     if (rep.updated.length) lines.push("", `Filled in ${rep.updated.length}:`, ...rep.updated.map((u) => `• ${u.match}  ${u.score}`));
     if (rep.conflicts.length) lines.push("", "Differs from what you typed (yours kept):", ...rep.conflicts.map((c) => `• ${c.match}  you ${c.typed}, API ${c.api}`));
     if (rep.not_finished.length) lines.push("", `Not finished yet (${rep.not_finished.length}): ` + rep.not_finished.map((n) => `${n.match} [${n.status}]`).join(", "));
     if (rep.void.length) lines.push("", "Postponed or cancelled: " + rep.void.map((n) => `${n.match} [${n.status}]`).join(", "));
+    if (rep.left_for_later) lines.push("", `${rep.left_for_later} not checked this time - press Fetch scores again.`);
     if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
     await askYesNo("Fetch scores", lines.join("\n"), "OK", null);
   } catch (err) {

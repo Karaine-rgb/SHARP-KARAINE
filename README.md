@@ -52,23 +52,30 @@ API-Football fixture and fills in final scores for you. One key only: their term
 accounts to raise the free-plan limit, so there is deliberately no key pool.
 
 - **Budget.** The free plan allows 100 requests a day and 10 a minute. The tool stops at
-  `AF_DAILY_CAP` (default 90) and spaces requests under `AF_MINUTE_CAP` (default 6). Every request is
+  `AF_DAILY_CAP` (default 90) and spaces requests under `AF_MINUTE_CAP` (default 8). Every request is
   recorded in the `af_request_log` table, so a restart does not forget what was spent; the counter
   resets at 00:00 UTC, as their quota does. It never retries on its own. The **AF n/90** pill in the
   top bar shows the spend; nothing but the buttons below and the hourly score job spends requests.
-- **Link fixtures** (round bar): one request per match day finds every fixture of that day; matches are
-  paired by team names and kickoff time. Only clear matches are linked automatically; the rest are
-  left for you: open the match and use **Find fixture**. The name matching was checked on example
-  names only, not tuned on real data, so check the first links it makes.
+- **Link fixtures** (round bar): one request per match day finds every fixture of that day (one
+  response holds the whole day); matches are paired by team names and kickoff time. Only clear matches
+  are linked automatically; the rest are left for you: open the match and use **Find fixture**. **On the
+  free plan, fixtures can only be looked up by date from yesterday to tomorrow (UTC)**, so link a match
+  on the day before it is played (or the day itself); the dialog says which matches are still too far
+  away. On a paid plan raise `AF_DATE_WINDOW_DAYS`. Name matching: all 34 real Pinnacle matches of one
+  weekend in the top five leagues linked correctly; smaller leagues have not been tried.
 - **Fetch scores** (round bar, and automatically about once an hour for linked matches that should have
-  finished): one request per 20 matches. The 90-minute score is used (extra time and penalties are
-  ignored). A score you typed is never overwritten; a different API score is reported as a conflict.
-  Postponed and cancelled matches are reported, not scored. Their data can lag up to 48 hours in some
-  competitions.
+  finished and were not checked in the last 50 minutes): **on the free plan this is one request per
+  match**, because the `ids` parameter is refused there (looking a fixture up by `id` works for any date).
+  With a paid plan set `AF_USE_IDS=true` for one request per 20 matches. The 90-minute score is used
+  (extra time and penalties are ignored). A score you typed is never overwritten; a different API score
+  is reported as a conflict. Postponed and cancelled matches are reported, not scored. Their data can
+  lag up to 48 hours in some competitions.
 - `AF_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
-- Details not verified against live responses yet: the base URL (`API_FOOTBALL_BASE_URL`, default
-  `https://v3.football.api-sports.io`), the names of the quota headers, and whether the free plan allows
-  looking up fixtures by date. If it does not, the `errors` text from the API is shown.
+- Checked against the live API (free plan): the base URL and the `x-apisports-key` header, the quota
+  headers (`x-ratelimit-requests-remaining/-limit` daily, `x-ratelimit-remaining/-limit` per minute, 10 a
+  minute), the date window and the missing `ids` parameter above, and a whole day of fixtures in one
+  response (766 fixtures for one day). `/status` also counts as a request. Not yet checked live: a full
+  link-and-fetch run on real matches.
 - Their terms forbid reselling the data and may require licences for betting platforms. This tool is for
   your own analysis; keep the dashboard private.
 

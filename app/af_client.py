@@ -33,6 +33,7 @@ class ApiFootballClient:
         self.api_key = api_key
         self.base_url = (base_url or "https://v3.football.api-sports.io").rstrip("/")
         self.mock = mock
+        self.ids_supported = settings.af_use_ids      # free plan: False (the API refuses the `ids` parameter)
         if mock and transport is None:
             from app import af_mock
 

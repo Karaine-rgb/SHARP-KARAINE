@@ -50,14 +50,17 @@ class FakeDB:
 
 
 class Served:
-    def __init__(self, by_date=None, by_id=None):
+    def __init__(self, by_date=None, by_id=None, allow_ids=True):
         self.by_date = by_date or {}
         self.by_id = by_id or {}
+        self.allow_ids = allow_ids
         self.calls = []
 
     def handler(self, request):
         p = dict(request.url.params)
         self.calls.append(p)
+        if "ids" in p and not self.allow_ids:      # the live free plan answers 200 with an errors object
+            return httpx.Response(200, json={"errors": {"plan": "Free plans do not have access to the Ids parameter."}, "results": 0, "response": []})
         if "date" in p:
             rows = self.by_date.get(p["date"], [])
         elif "ids" in p:
@@ -71,9 +74,10 @@ class Served:
 def setup(monkeypatch):
     af_fixtures.day_cache.clear()
 
-    def build(served, daily=50, db=None):
+    def build(served, daily=50, db=None, ids=False):
         budget = RequestBudget(daily, 1000, 100, store=FakeStore())
         client = ApiFootballClient(budget, "k", "https://x.test", transport=httpx.MockTransport(served.handler))
+        client.ids_supported = ids
         monkeypatch.setattr(af_client, "client", client)
         fake = db or FakeDB()
         monkeypatch.setattr(af_service, "db", fake)
@@ -139,9 +143,9 @@ async def test_candidates_and_manual_link(setup):
         await af_service.manual_link(1, 12345)
 
 
-def due(mid, fixture_id, home=None, away=None, source=None, status=None):
+def due(mid, fixture_id, home=None, away=None, source=None, status=None, checked=None):
     return {"id": mid, "home_team": f"H{mid}", "away_team": f"A{mid}", "home_score": home, "away_score": away,
-            "score_source": source, "fixture_id": fixture_id, "status_short": status}
+            "score_source": source, "fixture_id": fixture_id, "status_short": status, "status_checked_at": checked}
 
 
 @pytest.mark.asyncio
@@ -154,7 +158,7 @@ async def test_fetch_results_sets_scores_but_never_overwrites_a_typed_one(setup)
         5: raw(5, "H5", "A5", "PST"),
         6: raw(6, "H6", "A6", "FT", ft=(1, 0), goals=(1, 0)),
     })
-    client, db = setup(served)
+    client, db = setup(served, ids=True)
     db.results_rows = [due(1, 1), due(2, 2, 3, 3, source="manual"), due(3, 3), due(4, 4), due(5, 5), due(6, 6, 1, 0, source="api", status="2H")]
     report = await af_service.fetch_results("R", include_typed=True)
     assert report["requests_used"] == 1 and len(served.calls) == 1 and served.calls[0]["ids"] == "1-2-3-4-5-6"
@@ -179,7 +183,7 @@ async def test_fetch_results_skips_matches_with_typed_scores_by_default_and_cost
 @pytest.mark.asyncio
 async def test_fetch_results_sends_at_most_20_ids_per_request(setup):
     served = Served(by_id={i: raw(i, f"H{i}", f"A{i}", "FT", ft=(1, 0), goals=(1, 0)) for i in range(1, 26)})
-    client, db = setup(served)
+    client, db = setup(served, ids=True)
     db.results_rows = [due(i, i) for i in range(1, 26)]
     report = await af_service.fetch_results("R")
     assert [len(c["ids"].split("-")) for c in served.calls] == [20, 5] and report["requests_used"] == 2 and len(report["updated"]) == 25
@@ -188,9 +192,84 @@ async def test_fetch_results_sends_at_most_20_ids_per_request(setup):
 @pytest.mark.asyncio
 async def test_running_out_of_budget_mid_way_reports_and_keeps_what_was_fetched(setup):
     served = Served(by_id={i: raw(i, f"H{i}", f"A{i}", "FT", ft=(1, 0), goals=(1, 0)) for i in range(1, 26)})
-    client, db = setup(served, daily=1)
+    client, db = setup(served, daily=1, ids=True)
     db.results_rows = [due(i, i) for i in range(1, 26)]
     report = await af_service.fetch_results("R")
     assert len(served.calls) == 1 and len(report["updated"]) == 20
     assert report["errors"] and "budget" in report["errors"][0]
-    assert report["missing"] == []                           # the unfetched five are explained by the error, not "missing"
+    assert report["missing"] == [] and report["left_for_later"] == 5
+
+
+# ---------------------------------------------------------------- free plan behaviour (seen on the live API)
+def done(i):
+    return raw(i, f"H{i}", f"A{i}", "FT", ft=(1, 0), goals=(1, 0))
+
+
+@pytest.mark.asyncio
+async def test_free_plan_fetches_one_fixture_per_request(setup):
+    served = Served(by_id={i: done(i) for i in range(1, 6)}, allow_ids=False)
+    client, db = setup(served)                                # ids_supported False, like the free plan
+    db.results_rows = [due(i, i) for i in range(1, 6)]
+    plan = await af_service.results_plan("R")
+    assert plan["due"] == 5 and plan["requests_needed"] == 5 and plan["one_per_match"] is True
+    report = await af_service.fetch_results("R")
+    assert [list(c) for c in served.calls] == [["id", "timezone"]] * 5 and report["requests_used"] == 5 and len(report["updated"]) == 5
+
+
+@pytest.mark.asyncio
+async def test_if_the_plan_refuses_ids_it_falls_back_to_one_at_a_time(setup):
+    served = Served(by_id={i: done(i) for i in range(1, 4)}, allow_ids=False)
+    client, db = setup(served, ids=True)                      # configured for ids, but the API refuses them
+    db.results_rows = [due(i, i) for i in range(1, 4)]
+    report = await af_service.fetch_results("R")
+    assert len(report["updated"]) == 3 and client.ids_supported is False
+    assert "ids" in served.calls[0] and all("id" in c for c in served.calls[1:])
+    assert report["errors"] == []
+
+
+@pytest.mark.asyncio
+async def test_max_requests_stops_early_and_reports_what_is_left(setup):
+    served = Served(by_id={i: done(i) for i in range(1, 11)})
+    client, db = setup(served)
+    db.results_rows = [due(i, i) for i in range(1, 11)]
+    report = await af_service.fetch_results("R", max_requests=4)
+    assert len(served.calls) == 4 and report["left_for_later"] == 6 and len(report["updated"]) == 4
+
+
+@pytest.mark.asyncio
+async def test_the_background_pass_skips_matches_checked_a_moment_ago(setup):
+    served = Served(by_id={1: done(1), 2: done(2)})
+    client, db = setup(served)
+    recent = datetime.now(timezone.utc) - timedelta(minutes=10)
+    old = datetime.now(timezone.utc) - timedelta(minutes=90)
+    db.results_rows = [due(1, 1, checked=recent), due(2, 2, checked=old)]
+    report = await af_service.fetch_results(None, only_stale=True)
+    assert [c["id"] for c in served.calls] == ["2"] and report["checked"] == 1
+    served.calls.clear()
+    await af_service.fetch_results("R")                         # the button looks at everything due
+    assert len(served.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_linking_is_only_planned_for_days_the_free_plan_can_look_up(setup):
+    served = Served(by_date={DATE: [raw(11, "Union Berlin", "FC Koln")]})
+    client, db = setup(served)
+    far = KO + timedelta(days=9)
+    db.matchups = [match(1, "Union Berlin", "FC Koln"), match(2, "Bayern Munich", "Mainz", kickoff=far)]
+    plan = await af_service.link_plan("R")
+    assert plan["linkable"] == 1 and plan["later"] == 1 and plan["requests_needed"] == 1
+    assert plan["later_from"] == (far.date() - timedelta(days=1)).isoformat()
+    report = await af_service.auto_link("R")
+    assert len(served.calls) == 1 and [x["matchup_id"] for x in report["linked"]] == [1]
+    assert report["later"] == [{"matchup_id": 2, "home": "Bayern Munich", "away": "Mainz", "link_from": (far.date() - timedelta(days=1)).isoformat()}]
+    assert report["needs_manual"] == []
+
+
+@pytest.mark.asyncio
+async def test_find_fixture_for_a_far_away_match_explains_instead_of_spending_a_request(setup):
+    served = Served()
+    client, db = setup(served)
+    db.matchups = [match(1, "A", "B", kickoff=KO + timedelta(days=9))]
+    with pytest.raises(af_service.OutsideWindow, match="yesterday to tomorrow"):
+        await af_service.candidates_for(1)
+    assert served.calls == []

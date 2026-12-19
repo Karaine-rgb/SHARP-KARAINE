@@ -60,7 +60,12 @@ class Settings:
     af_base_url: str = _env("API_FOOTBALL_BASE_URL", "https://v3.football.api-sports.io")
     af_plan_limit: int = int(_env("AF_PLAN_LIMIT", "100"))
     af_daily_cap: int = int(_env("AF_DAILY_CAP", "90"))
-    af_minute_cap: int = int(_env("AF_MINUTE_CAP", "6"))
+    af_minute_cap: int = int(_env("AF_MINUTE_CAP", "8"))
+    # Verified against the live API on the free plan: fixtures can only be looked up BY DATE from
+    # yesterday to tomorrow (UTC), and the `ids` parameter is not available (a fixture is fetched one
+    # `id` at a time, which works for any date). On a paid plan set AF_USE_IDS=true and a larger window.
+    af_use_ids: bool = _env("AF_USE_IDS", "").lower() in ("1", "true", "yes")
+    af_date_window_days: int = int(_env("AF_DATE_WINDOW_DAYS", "1"))
     af_mock: bool = _env("AF_MOCK", "").lower() in ("1", "true", "yes")
     af_auto_results: bool = _env("AF_AUTO_RESULTS", "true").lower() in ("1", "true", "yes")
     af_results_interval_min: float = float(_env("AF_RESULTS_INTERVAL_MIN", "60"))

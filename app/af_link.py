@@ -77,7 +77,7 @@ def rank_candidates(home: str, away: str, kickoff: datetime, country_hint: str |
         if country_hint and f.get("country") and unicodedata.normalize("NFKD", f["country"]).lower() in country_hint.lower():
             score += 0.02
         score -= 0.05 * min(gap_h, MAX_KICKOFF_GAP_H) / MAX_KICKOFF_GAP_H  # small preference for the nearer kickoff
-        out.append({"fixture": f, "score": round(score, 4), "home_score": round(sh, 3), "away_score": round(sa, 3),
+        out.append({"fixture": f, "score": round(min(score, 1.0), 4), "home_score": round(sh, 3), "away_score": round(sa, 3),
                     "gap_h": round(gap_h, 2), "swapped": is_swapped})
     out.sort(key=lambda c: -c["score"])
     return out

@@ -34,7 +34,7 @@ class ResultsJob:
 
     async def run_once(self) -> dict | None:
         try:
-            report = await af_service.fetch_results(None)
+            report = await af_service.fetch_results(None, only_stale=True, max_requests=15)
         except (BudgetExceeded, AFNotConfigured) as exc:
             logger.info("score job skipped: %s", exc)
             return None
