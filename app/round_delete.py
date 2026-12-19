@@ -48,7 +48,7 @@ async def pending_count() -> int:
 async def _purge_chunk(ids: list[int]) -> None:
     # Children first, then the matches; the same rows the FK cascade would
     # remove, but as one set-based statement per table.
-    for table in ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_event_links", "bsd_absences", "bsd_lineups", "bsd_odds_snapshots", "bsd_forecasts", "bsd_alerts", "bsd_context"):
+    for table in ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_event_links", "bsd_absences", "bsd_lineups", "bsd_odds_snapshots", "bsd_forecasts", "bsd_alerts", "bsd_context", "ai_briefs"):
         await db.execute(f"delete from {table} where matchup_id = any($1::bigint[])", ids)
     await db.execute("delete from matchups where id = any($1::bigint[])", ids)
 

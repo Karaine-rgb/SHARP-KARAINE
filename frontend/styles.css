@@ -978,3 +978,14 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .views-context { margin: 10px 0 0 0; padding-left: 18px; overflow-wrap: anywhere; }
 .views-context li { margin: 4px 0; }
 #sc-sources-body { overflow-x: hidden; }
+
+/* match brief */
+.brief-card { margin-top: 10px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: rgba(4, 10, 20, 0.6); overflow-wrap: anywhere; }
+.brief-text h4 { margin: 12px 0 4px; font-size: 13px; color: var(--accent-2); }
+.brief-text p { margin: 6px 0; line-height: 1.5; }
+.brief-text ul { margin: 4px 0 8px; padding-left: 20px; }
+.brief-text li { margin: 3px 0; line-height: 1.45; }
+.brief-text a { color: var(--accent); }
+.brief-sources { margin: 6px 0 0; padding-left: 22px; font-size: 12.5px; }
+.brief-sources li { margin: 3px 0; overflow-wrap: anywhere; }
+.prompt-area { width: 100%; box-sizing: border-box; background: rgba(4, 10, 20, 0.9); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 10px; font-family: var(--mono); font-size: 12px; resize: vertical; }

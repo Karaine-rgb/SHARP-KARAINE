@@ -885,6 +885,164 @@ async function renderOddsPanel(matchupId) {
   };
 }
 
+// ---- Match brief: the copy-able Gemini prompt and the optional "Ask AI" (web search + a free-tier model)
+let briefStatus = null;
+
+async function loadBriefStatus() {
+  try {
+    briefStatus = await api("/brief/status");
+  } catch (err) {
+    briefStatus = null;
+  }
+}
+
+function showTextDialog(title, note, text) {
+  document.getElementById("text-title").textContent = title;
+  document.getElementById("text-note").textContent = note;
+  const area = document.getElementById("text-area");
+  area.value = text;
+  document.getElementById("modal-text").classList.remove("hidden");
+  area.focus();
+  area.select();
+}
+
+document.getElementById("text-close").onclick = () => document.getElementById("modal-text").classList.add("hidden");
+document.getElementById("text-copy").onclick = async () => {
+  const area = document.getElementById("text-area");
+  area.select();
+  const ok = await copyText(area.value);
+  document.getElementById("text-copy").textContent = ok ? "Copied" : "Press Ctrl+C";
+};
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (err) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (err2) {
+      return false;
+    }
+  }
+}
+
+// Copies the text, or (if the browser refuses) shows it in a box to copy by hand. Returns true if copied.
+async function copyOrShow(title, text, note) {
+  if (await copyText(text)) return true;
+  document.getElementById("text-copy").textContent = "Copy";
+  showTextDialog(title, note || "The browser would not copy automatically; select all and copy.", text);
+  return false;
+}
+
+// Small, safe renderer for the model's answer: escapes everything first, then bold, headings, bullets and [n] source links.
+function renderAnswer(text, sources) {
+  const urls = Object.fromEntries((sources || []).map((s) => [s.n, s.url]));
+  const inline = (line) =>
+    escapeHtml(line)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\[(\d{1,2})\]/g, (m, n) => (/^https?:\/\//.test(urls[n] || "") ? `<a href="${escapeHtml(urls[n])}" target="_blank" rel="noopener noreferrer" title="Source ${n}">[${n}]</a>` : m));
+  const out = [];
+  let list = false;
+  for (const raw of String(text).split("\n")) {
+    const line = raw.trimEnd();
+    const bullet = line.match(/^\s*[-*•]\s+(.*)$/);
+    if (bullet) {
+      if (!list) out.push("<ul>");
+      list = true;
+      out.push(`<li>${inline(bullet[1])}</li>`);
+      continue;
+    }
+    if (list) out.push("</ul>");
+    list = false;
+    const head = line.match(/^#{1,4}\s+(.*)$/);
+    if (head) out.push(`<h4>${inline(head[1])}</h4>`);
+    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
+  }
+  if (list) out.push("</ul>");
+  return out.join("");
+}
+
+function renderBriefAnswer(b) {
+  const el = document.getElementById("brief-answer");
+  if (!b) {
+    el.innerHTML = "";
+    return;
+  }
+  const src = (b.sources || [])
+    .filter((s) => /^https?:\/\//.test(s.url))
+    .map((s) => `<li>[${s.n}] <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title)}</a> <span class="dim">${s.published ? escapeHtml(String(s.published).slice(0, 10)) : "date unknown"}</span></li>`)
+    .join("");
+  el.innerHTML = `<div class="brief-card"><div class="small dim">AI answer from ${escapeHtml(b.model || "the model")}, ${fmtShort(b.created_at)}. It read only this tool's data and the search results below; verify before relying on it.</div>
+    <div class="brief-text">${renderAnswer(b.answer, b.sources)}</div>
+    ${src ? `<details open><summary class="small">Sources (${(b.sources || []).length})</summary><ol class="brief-sources">${src}</ol></details>` : ""}</div>`;
+}
+
+async function renderBriefPanel(matchupId) {
+  const copyBtn = document.getElementById("brief-copy");
+  const askBtn = document.getElementById("brief-ask");
+  const status = document.getElementById("brief-status");
+  document.getElementById("brief-answer").innerHTML = "";
+  const ready = briefStatus && briefStatus.ai_ready;
+  askBtn.disabled = !ready;
+  askBtn.title = ready ? "" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
+  const left = briefStatus && ready ? `Search credits left this month: ${briefStatus.tavily.remaining} · AI requests left today: ${briefStatus.groq.remaining}` : briefStatus ? "Ask AI is off: TAVILY_API_KEY and GROQ_API_KEY are not both set on the server." : "";
+  status.textContent = left;
+  copyBtn.onclick = async () => {
+    copyBtn.disabled = true;
+    try {
+      const out = await api(`/brief/prompt?matchup_id=${matchupId}`);
+      const copied = await copyOrShow("Prompt for Gemini", out.prompt, "Paste this into Gemini (or any chat that can search the web).");
+      status.textContent = copied ? `Copied ${out.chars.toLocaleString()} characters. Paste it into Gemini.` : "";
+    } catch (err) {
+      status.textContent = `Could not build the prompt: ${err.message}`;
+    }
+    copyBtn.disabled = false;
+  };
+  askBtn.onclick = async () => {
+    askBtn.disabled = true;
+    status.textContent = "Searching the web and asking the model… this can take up to a minute.";
+    try {
+      const out = await bsdCall("/brief/ask", { method: "POST", body: JSON.stringify({ matchup_id: matchupId }) });
+      if (currentDrilldownId !== matchupId) return;
+      renderBriefAnswer(out);
+      await loadBriefStatus();
+      status.textContent = `Used ${out.searches_used} search credit${out.searches_used === 1 ? "" : "s"} and 1 AI request.` + (out.search_errors && out.search_errors.length ? ` ${out.search_errors.length} search(es) failed.` : "");
+    } catch (err) {
+      status.textContent = `Could not ask the AI: ${err.message}`;
+    }
+    askBtn.disabled = !(briefStatus && briefStatus.ai_ready);
+  };
+  try {
+    const last = await api(`/brief/latest?matchup_id=${matchupId}`);
+    if (currentDrilldownId === matchupId && last && last.brief) renderBriefAnswer(last.brief);
+  } catch (err) {
+    /* no stored answer */
+  }
+}
+
+document.getElementById("btn-round-prompt").onclick = async () => {
+  if (!currentRound) return;
+  const btn = document.getElementById("btn-round-prompt");
+  btn.disabled = true;
+  try {
+    const out = await api(`/brief/round-prompt?round_label=${encodeURIComponent(currentRound)}`);
+    const copied = await copyOrShow("Round prompt for Gemini", out.prompt, `All ${out.matches} matches in one prompt. Paste it into Gemini (or any chat that can search the web).`);
+    if (copied) alert(`Copied the prompt for ${out.matches} matches (${out.chars.toLocaleString()} characters). Paste it into Gemini.`);
+  } catch (err) {
+    alert(`Could not build the round prompt: ${err.message}`);
+  }
+  btn.disabled = false;
+};
+
 // ---- Market views: Pinnacle, BSD consensus, BSD model and Polymarket side by side
 const VIEW_NAMES = { pinnacle: "Pinnacle (reference)", consensus: "BSD bookmaker consensus", model: "BSD goals model", polymarket: "Polymarket" };
 
@@ -1893,6 +2051,7 @@ async function openDrilldown(matchupId) {
   renderNewsPanel(matchupId);
   renderOddsPanel(matchupId);
   renderViewsPanel(matchupId);
+  renderBriefPanel(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
   tickCountdowns();
@@ -2025,12 +2184,14 @@ document.addEventListener("pointermove", (e) => {
 async function init() {
   await loadRounds();
   await loadBsdStatus();
+  await loadBriefStatus();
   await loadSummary();
   await loadDownloadRounds();
   connectWs();
   refreshStorageBanner();
   setInterval(refreshStorageBanner, 60000);
   setInterval(loadBsdStatus, 60000); // local numbers only: this never calls BSD
+  setInterval(loadBriefStatus, 300000); // local ledger only: no provider is called
   setInterval(() => {
     if (!document.hidden) loadSummary().catch(() => {});
   }, 30000);

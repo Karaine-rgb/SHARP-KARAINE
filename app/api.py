@@ -275,7 +275,7 @@ async def list_rounds():
 # Storage: see what is using the database and delete old rounds to free space
 # ---------------------------------------------------------------------------
 
-_DATA_TABLES = ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_odds_snapshots", "bsd_absences", "bsd_lineups", "bsd_forecasts", "bsd_alerts", "bsd_context")
+_DATA_TABLES = ("market_snapshots", "signals", "match_scores", "alerts_sent", "bsd_odds_snapshots", "bsd_absences", "bsd_lineups", "bsd_forecasts", "bsd_alerts", "bsd_context", "ai_briefs")
 _SIZE_QUERY = "select pg_database_size(current_database())"
 
 

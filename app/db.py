@@ -227,6 +227,30 @@ BSD_DDL = [
         form_away   jsonb
     )
     """,
+    """
+    create table if not exists ai_usage_log (
+        id       bigserial primary key,
+        provider text not null,
+        used_at  timestamptz not null default now(),
+        units    integer not null default 1,
+        ok       boolean not null default true,
+        note     text
+    )
+    """,
+    "create index if not exists idx_ai_usage on ai_usage_log (provider, used_at)",
+    """
+    create table if not exists ai_briefs (
+        id         bigserial primary key,
+        matchup_id bigint not null references matchups(id) on delete cascade,
+        created_at timestamptz not null default now(),
+        model      text,
+        answer     text not null,
+        sources    jsonb,
+        queries    jsonb,
+        usage      jsonb
+    )
+    """,
+    "create index if not exists idx_ai_briefs_match on ai_briefs (matchup_id, created_at)",
 ]
 
 

@@ -66,6 +66,18 @@ class Settings:
     bsd_auto_odds: bool = _env("BSD_AUTO_ODDS", "true").lower() in ("1", "true", "yes")
     bsd_job_interval_min: float = float(_env("BSD_JOB_INTERVAL_MIN", "20"))
 
+    # "Ask AI" on a match: free web search (Tavily) + a free-tier model (Groq). Both are optional; the copy-prompt
+    # button needs neither. Caps sit under the free allowances (Tavily 1,000 credits a month; Groq's published
+    # free limits for the default model are 100 requests a day, 10 a minute, 8K tokens a minute).
+    tavily_api_key: str = _env("TAVILY_API_KEY", "")
+    tavily_base_url: str = _env("TAVILY_BASE_URL", "https://api.tavily.com")
+    tavily_monthly_cap: int = int(_env("TAVILY_MONTHLY_CAP", "900"))
+    groq_api_key: str = _env("GROQ_API_KEY", "")
+    groq_base_url: str = _env("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+    groq_model: str = _env("GROQ_MODEL", "openai/gpt-oss-120b")
+    groq_daily_cap: int = int(_env("GROQ_DAILY_CAP", "80"))
+    ai_max_prompt_chars: int = int(_env("AI_MAX_PROMPT_CHARS", "16000"))
+
     port: int = int(_env("PORT", "8000"))
 
 

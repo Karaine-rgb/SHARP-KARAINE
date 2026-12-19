@@ -110,6 +110,35 @@ Per-bookmaker odds are a paid add-on and are **not** used.
 - `BSD_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
 - All of this is descriptive. Nothing here has been shown to predict results.
 
+## "Why is this game hard to bet on?": copy prompt and Ask AI
+
+Open a match: the **Why this game is hard to bet on** panel gathers everything the tool knows about it (Pinnacle's
+fair probabilities and their moves, the Asian handicap, steam moves, the favourite reading, the BSD consensus /
+goals model / Polymarket views with their gaps to Pinnacle, schedule alerts, form, head-to-head, team news and
+lineups) into one text. The "retrieval" is plain database queries; there is no index or vector store.
+
+- **Copy Gemini prompt** (and **Copy round prompt** in the round bar, one prompt for every match of the round):
+  puts the data plus the question on your clipboard, to paste into Gemini or any chat that can search the web.
+  Nothing is sent from the server and no key is needed. This is the route that gets live web context for free:
+  Google's own pages (checked Dec 2026) say Search grounding is not available on the Gemini API's free tier.
+- **Ask AI** (optional): the server runs 4 web searches with Tavily (free plan: 1,000 credits a month, no card;
+  a basic search is 1 credit) and asks a Groq-hosted model (default `openai/gpt-oss-120b`; Groq's published free
+  limits for it were 10 requests a minute, 100 a day, 8,000 tokens a minute) to answer using only the data and the
+  numbered, dated search results, citing them as [n]. The answer is stored per match and shown with its sources.
+  It only runs when you click, one at a time, never in the background. Set `TAVILY_API_KEY` and `GROQ_API_KEY` as
+  Railway variables to switch it on; the button stays disabled with a hint otherwise. Caps (`TAVILY_MONTHLY_CAP` 900,
+  `GROQ_DAILY_CAP` 80) sit under the free allowances, every call is recorded in `ai_usage_log`, nothing is retried,
+  and a rejected key (401/403) switches that provider off until the server restarts. A click is refused before any
+  credit is spent if either allowance is short.
+- What it does and does not do: it explains the situation and the uncertainty (what the price reflects, form,
+  injuries and likely lineup, stakes, rotation, venue, where sources disagree). It makes no pick and nothing here
+  has been shown to predict results. The model can misread a snippet; search snippets can be old (dates are shown,
+  and the prompt tells the model to flag items older than a week). Check the sources.
+- Data terms: Tavily receives search queries made of team names and the competition; Groq receives the facts
+  and snippets. Groq's data page says inference requests are not retained by default (it may log inputs and outputs
+  for up to 30 days to troubleshoot or investigate abuse, which can be turned off in its data settings). Tavily's
+  terms have not been read. The BSD data in the prompt stays within BSD's license (own use, not redistributed).
+
 ## Setup
 
 1. **Database.** Create a Supabase project, open the SQL editor, and run

@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import db, round_delete
 from app.bsd_api import router as bsd_router
+from app.brief_api import router as brief_router
 from app.bsd_jobs import jobs as bsd_jobs
 from app.api import router as api_router
 from app.poller import poller
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Sharp Karaine", lifespan=lifespan)
 app.include_router(api_router)
 app.include_router(bsd_router)
+app.include_router(brief_router)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 

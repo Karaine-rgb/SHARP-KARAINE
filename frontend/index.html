@@ -59,6 +59,7 @@
     <div class="round-bar">
       <label>Round <select id="round-select"></select></label>
       <button id="btn-rename-round" class="btn btn-ghost">Rename round</button>
+      <button id="btn-round-prompt" class="btn btn-ghost" title="Copy every match of this round, with the tool's data, as one prompt for Gemini or any chat that can search the web">Copy round prompt</button>
       <span id="round-status" class="pill pill-dim"></span>
       <span id="bsd-tools" class="bsd-tools hidden">
         <button id="btn-bsd-link" class="btn btn-ghost" title="Match this round's matches to BSD events">Link matches</button>
@@ -156,6 +157,18 @@
   </div>
 
   <!-- Yes / No confirmation (used by the Storage panel) -->
+  <div id="modal-text" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <h2 id="text-title">Prompt</h2>
+      <p class="dim small" id="text-note"></p>
+      <textarea id="text-area" class="prompt-area" readonly rows="16"></textarea>
+      <div class="modal-actions">
+        <button id="text-copy" class="btn btn-primary">Copy</button>
+        <button id="text-close" class="btn btn-ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
   <div id="modal-confirm" class="modal hidden">
     <div class="modal-card">
       <h2 id="confirm-title">Are you sure?</h2>
@@ -243,6 +256,22 @@
       <div id="views-alerts"></div>
       <div class="odds-head"><span id="views-status" class="small dim"></span> <button id="views-refresh" class="btn btn-ghost btn-sm">Refresh these (3-6 requests)</button></div>
       <div id="views-body"></div>
+    </section>
+
+    <section id="dd-brief" class="odds-section">
+      <h3>Why this game is hard to bet on</h3>
+      <p class="dim small">
+        Collects what this tool knows about the match (Pinnacle's price and its moves, the other market views, team news, form) into one prompt.
+        <strong>Copy Gemini prompt</strong> puts it on your clipboard to paste into Gemini or any chat that can search the web: nothing is sent from the server.
+        <strong>Ask AI</strong> runs a few web searches (Tavily) and asks a free-tier model (Groq) to answer using only the data and the numbered, dated search results,
+        and lists its sources. It explains the situation and the uncertainty; it makes no pick, and nothing here has been shown to predict results. Check the sources before relying on a claim.
+      </p>
+      <div class="odds-head">
+        <button id="brief-copy" class="btn btn-ghost btn-sm">Copy Gemini prompt</button>
+        <button id="brief-ask" class="btn btn-ghost btn-sm">Ask AI</button>
+        <span id="brief-status" class="small dim"></span>
+      </div>
+      <div id="brief-answer"></div>
     </section>
 
     <section class="margin-section">
