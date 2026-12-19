@@ -383,3 +383,44 @@ async def test_a_pass_stops_quietly_when_the_budget_runs_out(setup):
     db.link_row = {"event_id": 5, "start_time": NOW + timedelta(hours=2)}
     rep = await bsd_service.fetch_odds_round(None)
     assert rep["requests_used"] == 0 and served.calls == []
+
+
+# ----------------------------------------------------------------------------------------------- chart markers
+def _absence(side, name, first, gone=None, status="injured"):
+    return {"side": side, "name": name, "availability": status, "injury_type": "Knee", "first_seen": first, "gone_at": gone}
+
+
+def test_absence_events_split_baseline_new_and_back():
+    from app import bsd_news
+    t0 = datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [_absence("home", "A", t0), _absence("home", "B", t0 + timedelta(seconds=2)),                      # already out at the first check
+            _absence("away", "C", t0), 
+            _absence("home", "D", t0 + timedelta(hours=5)), _absence("home", "E", t0 + timedelta(hours=5, minutes=4)),   # one new event
+            _absence("home", "F", t0 + timedelta(hours=7), t0 + timedelta(hours=9)),                           # went out, then back
+            _absence("away", "C2", t0, t0 + timedelta(hours=3))]
+    ev = bsd_news.absence_events(rows)
+    by = [(e["kind"], e["side"], [p["name"] for p in e["players"]]) for e in ev]
+    assert by == [("baseline", "away", ["C", "C2"]), ("baseline", "home", ["A", "B"]), ("back", "away", ["C2"]), ("out", "home", ["D", "E"]),
+                  ("out", "home", ["F"]), ("back", "home", ["F"])]
+    assert [e["time"] for e in ev] == sorted(e["time"] for e in ev)
+    assert bsd_news.absence_events([]) == []
+
+
+def test_a_recorded_first_check_makes_a_later_first_absence_new():
+    from app import bsd_news
+    t0 = datetime(2026, 12, 19, 6, 0, tzinfo=timezone.utc)
+    rows = [_absence("home", "Late", t0 + timedelta(hours=4))]
+    assert [e["kind"] for e in bsd_news.absence_events(rows)] == ["baseline"]          # no record of an earlier check: earliest sighting stands in
+    assert [e["kind"] for e in bsd_news.absence_events(rows, first_check=t0)] == ["out"]
+
+
+@pytest.mark.asyncio
+async def test_news_events_service_uses_the_first_check_time(setup):
+    client, db = setup(Served())
+    t0 = datetime.now(timezone.utc) - timedelta(hours=10)
+    db.link_row = {"event_id": 5, "news_first_checked_at": t0, "home_team": "Home FC", "away_team": "Away FC"}
+    db.absences_rows = [_absence("home", "Late", t0 + timedelta(hours=4))]
+    out = await bsd_service.news_events(1)
+    assert out["linked"] and out["home"] == "Home FC" and [e["kind"] for e in out["events"]] == ["out"]
+    db.link_row = None
+    assert await bsd_service.news_events(1) == {"linked": False, "events": []}

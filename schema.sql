@@ -235,6 +235,7 @@ create table if not exists bsd_odds_snapshots (
 );
 create index if not exists idx_bsd_odds_match on bsd_odds_snapshots (matchup_id, captured_at);
 
+alter table bsd_event_links add column if not exists news_first_checked_at timestamptz;
 alter table bsd_event_links add column if not exists forecast_checked_at timestamptz;
 alter table bsd_event_links add column if not exists schedule_checked_at timestamptz;
 alter table bsd_event_links add column if not exists context_checked_at timestamptz;

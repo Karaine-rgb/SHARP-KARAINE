@@ -117,6 +117,11 @@ async def news_get(matchup_id: int):
     return await bsd_service.news_panel(matchup_id)
 
 
+@router.get("/news/events")
+async def news_events(matchup_id: int):
+    return await bsd_service.news_events(matchup_id)
+
+
 @router.post("/news/refresh")
 async def news_refresh(body: MatchBody):
     try:

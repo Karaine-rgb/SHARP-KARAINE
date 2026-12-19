@@ -76,6 +76,12 @@ Per-bookmaker odds are a paid add-on and are **not** used.
   combining BSD's full squad list (which has return dates) with the per-match unavailable list from its lineups
   endpoint (3 requests per refresh), and the lineups themselves (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
   listed at the first check are not marked "new". The squad list is the club's current state, not specific to the match.
+- **Team-news markers on the 1X2 fair-probability chart**: on each team's own line, a grey square for the
+  absences already listed at the first check, a red arrow for newly listed absences and a green arrow for players
+  who left the list, with the names under the chart. The time is when this tool *noticed* the change (news is read
+  every few hours near kickoff), not when it happened, so a marker next to a price move does not show a cause.
+  A player who leaves the list and returns is not shown going out a second time. Markers outside the plotted price
+  history are listed but not drawn.
 - **Consensus odds vs Pinnacle** (match panel): BSD's free tier gives one consensus price (it does not name the
   bookmakers). It is compared with Pinnacle's fair price as it stood when the consensus last changed, with the edge
   (consensus price x Pinnacle's fair probability - 1), the consensus's movement since the first snapshot, and an

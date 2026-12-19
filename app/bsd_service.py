@@ -292,19 +292,19 @@ async def refresh_news(matchup_id: int) -> dict:
         current = bsd_news.merge_absences(squad or [], extra)
         await _store_absences(matchup_id, side, current, mark_gone=squad is not None and lineups is not None)
         out["absent"][side] = len(current)
-    await db.execute("update bsd_event_links set news_checked_at = now() where matchup_id = $1", matchup_id)
+    await db.execute("update bsd_event_links set news_checked_at = now(), news_first_checked_at = coalesce(news_first_checked_at, now()) where matchup_id = $1", matchup_id)
     out["requests_used"] = b.used_today - before
     return out
 
 
 async def news_panel(matchup_id: int) -> dict:
-    link = await db.fetchrow("select event_id, bsd_home, bsd_away, news_checked_at from bsd_event_links where matchup_id = $1", matchup_id)
+    link = await db.fetchrow("select event_id, bsd_home, bsd_away, news_checked_at, news_first_checked_at from bsd_event_links where matchup_id = $1", matchup_id)
     if link is None:
         return {"linked": False}
     rows = await db.fetch(
         """select side, player_id, name, position, availability, injury_type, expected_return, first_seen, last_seen, gone_at
            from bsd_absences where matchup_id = $1 order by side, availability, name""", matchup_id)
-    baseline = min((r["first_seen"] for r in rows), default=None)
+    baseline = link.get("news_first_checked_at") or min((r["first_seen"] for r in rows), default=None)
     absences = {"home": [], "away": []}
     returned = {"home": 0, "away": 0}
     for r in rows:
@@ -321,6 +321,18 @@ async def news_panel(matchup_id: int) -> dict:
             "checked_at": link["news_checked_at"].isoformat() if link["news_checked_at"] else None,
             "absences": absences, "returned_since": returned,
             "lineups": (json.loads(lu["data"]) if lu else None), "lineups_fetched_at": lu["fetched_at"].isoformat() if lu else None}
+
+
+async def news_events(matchup_id: int) -> dict:
+    """The absence events (already out at the first check / went out / came back) for the 1X2 chart."""
+    link = await db.fetchrow(
+        """select l.event_id, l.news_first_checked_at, m.home_team, m.away_team
+           from matchups m join bsd_event_links l on l.matchup_id = m.id where m.id = $1""", matchup_id)
+    if link is None:
+        return {"linked": False, "events": []}
+    rows = await db.fetch(
+        """select side, name, availability, injury_type, first_seen, gone_at from bsd_absences where matchup_id = $1 order by first_seen""", matchup_id)
+    return {"linked": True, "home": link["home_team"], "away": link["away_team"], "events": bsd_news.absence_events([dict(r) for r in rows], link.get("news_first_checked_at"))}
 
 
 # ------------------------------------------------------------------------------------------ consensus odds

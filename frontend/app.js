@@ -1721,6 +1721,73 @@ function renderMoveKey(timeline, detail) {
     : `<span class="dim">No move of 0.8pp or more detected on any line yet.</span>`;
 }
 
+// ---- Injury markers on the 1X2 fair-probability chart (from the team news this tool has stored)
+// A marker sits on the team's own line at the time THIS TOOL noticed the change; news is read every few hours near
+// kickoff, so the real change can be earlier. Descriptive only: a marker next to a price move does not show a cause.
+const INJURY_COLOR = { baseline: "#8fa8c8", out: "#ff5c5c", back: "#39ff88" };
+
+function injuryMarkerText(e) {
+  const n = e.players.length;
+  return e.kind === "baseline" ? `${n} out` : e.kind === "out" ? `−${n}` : `+${n} back`;
+}
+
+function injuryMarkers(events, side, range) {
+  // the library pins a marker outside the plotted history to the nearest end, which would misplace it
+  return events
+    .filter((e) => e.side === side && range && toUnixSeconds(e.time) >= range[0] && toUnixSeconds(e.time) <= range[1])
+    .map((e) => ({
+      time: toUnixSeconds(e.time),
+      position: e.side === "home" ? "belowBar" : "aboveBar",
+      color: INJURY_COLOR[e.kind],
+      shape: e.kind === "back" ? "arrowUp" : e.kind === "out" ? "arrowDown" : "square",
+      text: injuryMarkerText(e),
+    }));
+}
+
+function renderInjuryList(events, detail) {
+  const el = document.getElementById("notes-1x2-injuries");
+  if (!el) return;
+  if (!events.length) {
+    el.innerHTML = "";
+    return;
+  }
+  const team = (side) => (side === "home" ? detail.home : detail.away);
+  const kindText = { baseline: "already out at the first check", out: "newly listed as out", back: "no longer listed" };
+  const fmt = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  el.innerHTML =
+    `<details><summary>${events.length} team-news marker${events.length === 1 ? "" : "s"} on this chart (${Object.entries({ baseline: "grey square", out: "red arrow down", back: "green arrow up" }).map(([k, v]) => `${v} = ${kindText[k]}`).join("; ")})</summary><ul class="move-list">` +
+    events
+      .map(
+        (e) =>
+          `<li><span class="move-key-line" style="background:${INJURY_COLOR[e.kind]}"></span><strong>${escapeHtml(team(e.side))}</strong>: ${kindText[e.kind]} <span class="dim">${fmt(e.time)}</span><br>${e.players
+            .map((p) => `${escapeHtml(p.name)} <span class="dim">(${escapeHtml(p.availability)}${p.injury_type ? ", " + escapeHtml(p.injury_type) : ""})</span>`)
+            .join(", ")}</li>`
+      )
+      .join("") +
+    `</ul><p class="dim small">Times are when the tool noticed the change, not when it happened. Markers outside the plotted price history are listed here but not drawn.</p></details>`;
+}
+
+async function loadInjuryMarkers(matchupId, chart, homeSeries, awaySeries, cutoffM, range) {
+  const el = document.getElementById("notes-1x2-injuries");
+  if (el) el.innerHTML = "";
+  if (!bsdStatus || !bsdStatus.configured) return;
+  let out;
+  try {
+    out = await api(`/bsd/news/events?matchup_id=${matchupId}`);
+  } catch (err) {
+    return;
+  }
+  if (currentDrilldownId !== matchupId || !charts.includes(chart) || !out.events || !out.events.length) return;
+  const merge = (a, b) => [...a, ...b].sort((x, y) => x.time - y.time);
+  try {
+    homeSeries.setMarkers(merge(cutoffM, injuryMarkers(out.events, "home", range)));
+    awaySeries.setMarkers(injuryMarkers(out.events, "away", range));
+  } catch (err) {
+    /* a marker the library cannot place is simply not drawn; the list below still has it */
+  }
+  renderInjuryList(out.events, out);
+}
+
 function renderCharts(detail) {
   const warningEl = document.getElementById("chart-lib-warning");
   if (typeof LightweightCharts === "undefined") {
@@ -1745,9 +1812,11 @@ function renderCharts(detail) {
   const c1 = makeChart("chart-1x2-prob");
   const s1h = lineOn(c1, moveColoredData(ml, "fair_home_prob", "home", timeline), COLOR_HOME);
   lineOn(c1, moveColoredData(ml, "fair_draw_prob", "draw", timeline), COLOR_DRAW);
-  lineOn(c1, moveColoredData(ml, "fair_away_prob", "away", timeline), COLOR_AWAY);
+  const s1a = lineOn(c1, moveColoredData(ml, "fair_away_prob", "away", timeline), COLOR_AWAY);
   renderMoveKey(timeline, detail);
-  s1h.setMarkers(cutoffMarkers(ml, "fair_home_prob", cutoffs, pctFmt));
+  const cutoffM = cutoffMarkers(ml, "fair_home_prob", cutoffs, pctFmt);
+  s1h.setMarkers(cutoffM);
+  loadInjuryMarkers(detail.matchup.id, c1, s1h, s1a, cutoffM, ml.length ? [toUnixSeconds(ml[0].captured_at), toUnixSeconds(ml[ml.length - 1].captured_at)] : null);
   setLegend("legend-1x2-prob", [
     { color: COLOR_HOME, label: `${home} (Home)` },
     { color: COLOR_DRAW, label: "Draw" },
