@@ -1,0 +1,90 @@
+"""REST endpoints for the API-Football integration."""
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from app import af_client, af_service
+from app.af_budget import BudgetExceeded
+from app.af_client import AFError, AFNotConfigured
+from app.config import settings
+
+router = APIRouter(prefix="/api/apifootball")
+
+
+def _http(exc: Exception) -> HTTPException:
+    if isinstance(exc, AFNotConfigured):
+        return HTTPException(status_code=503, detail="API_FOOTBALL_KEY is not set on the server")
+    if isinstance(exc, BudgetExceeded):
+        return HTTPException(status_code=429, detail=str(exc))
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc))
+    return HTTPException(status_code=502, detail=f"API-Football: {exc}")
+
+
+@router.get("/status")
+async def status():
+    c = af_client.client
+    return {"configured": c.configured, "mock": c.mock, "auto_results": settings.af_auto_results, **c.budget.snapshot()}
+
+
+@router.get("/link")
+async def link_get(matchup_id: int):
+    return await af_service.get_link(matchup_id)
+
+
+@router.get("/link/plan")
+async def link_plan(round_label: str):
+    return await af_service.link_plan(round_label)
+
+
+class RoundBody(BaseModel):
+    round_label: str
+
+
+@router.post("/link/auto")
+async def link_auto(body: RoundBody):
+    try:
+        return await af_service.auto_link(body.round_label)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)
+
+
+@router.get("/link/candidates")
+async def link_candidates(matchup_id: int):
+    try:
+        return await af_service.candidates_for(matchup_id)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)
+
+
+class LinkBody(BaseModel):
+    matchup_id: int
+    fixture_id: int
+
+
+@router.put("/link")
+async def link_manual(body: LinkBody):
+    try:
+        return await af_service.manual_link(body.matchup_id, body.fixture_id)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)
+
+
+@router.delete("/link")
+async def link_remove(matchup_id: int):
+    await af_service.unlink(matchup_id)
+    return {"ok": True}
+
+
+class ResultsBody(BaseModel):
+    round_label: str
+    include_typed: bool = False
+
+
+@router.post("/results/fetch")
+async def results_fetch(body: ResultsBody):
+    try:
+        return await af_service.fetch_results(body.round_label, include_typed=body.include_typed)
+    except (AFError, BudgetExceeded, LookupError) as exc:
+        raise _http(exc)

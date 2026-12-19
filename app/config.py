@@ -51,6 +51,20 @@ class Settings:
     db_critical_pct: float = float(_env("DB_CRITICAL_PCT", "90"))
     db_pause_pct: float = float(_env("DB_PAUSE_PCT", "95"))
 
+    # API-Football (https://www.api-football.com). One key only: their terms forbid
+    # several accounts to raise the free-plan limit, so there is deliberately no
+    # key pool. The free plan allows 100 requests/day and 10/minute; the caps below
+    # keep a reserve so a stray call can never push the account over (going over
+    # suspends it for the rest of the day).
+    af_api_key: str = _env("API_FOOTBALL_KEY", "")
+    af_base_url: str = _env("API_FOOTBALL_BASE_URL", "https://v3.football.api-sports.io")
+    af_plan_limit: int = int(_env("AF_PLAN_LIMIT", "100"))
+    af_daily_cap: int = int(_env("AF_DAILY_CAP", "90"))
+    af_minute_cap: int = int(_env("AF_MINUTE_CAP", "6"))
+    af_mock: bool = _env("AF_MOCK", "").lower() in ("1", "true", "yes")
+    af_auto_results: bool = _env("AF_AUTO_RESULTS", "true").lower() in ("1", "true", "yes")
+    af_results_interval_min: float = float(_env("AF_RESULTS_INTERVAL_MIN", "60"))
+
     port: int = int(_env("PORT", "8000"))
 
 

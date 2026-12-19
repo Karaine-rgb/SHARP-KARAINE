@@ -47,6 +47,7 @@
         <a id="btn-download-data" href="/api/export/match-snapshots.csv" class="btn" download>Download</a>
       </label>
       <button id="storage-banner" class="pill storage-pill" title="Database size vs the free-tier limit - click for details">DB …</button>
+      <button id="af-pill" class="pill af-pill hidden" title="API-Football requests used today (daily cap keeps a reserve under the free plan's 100)">AF …</button>
       <button id="btn-storage" class="btn">Storage</button>
       <button id="btn-settings" class="btn">Settings</button>
     </div>
@@ -59,6 +60,10 @@
       <label>Round <select id="round-select"></select></label>
       <button id="btn-rename-round" class="btn btn-ghost">Rename round</button>
       <span id="round-status" class="pill pill-dim"></span>
+      <span id="af-tools" class="af-tools hidden">
+        <button id="btn-af-link" class="btn btn-ghost" title="Match this round's matches to API-Football fixtures">Link fixtures</button>
+        <button id="btn-af-scores" class="btn btn-ghost" title="Fetch final scores from API-Football for linked matches">Fetch scores</button>
+      </span>
     </div>
     <section id="scorecard" class="scorecard" aria-label="Signal scorecard">
       <div class="sc-head">
@@ -186,6 +191,7 @@
       <div>
         <h2 id="dd-title">Match</h2>
         <div id="dd-countdown" class="countdown dim"></div>
+        <div id="dd-af" class="dd-af"></div>
       </div>
       <div>
         <button class="btn btn-primary" id="dd-force-poll">Force Poll</button>

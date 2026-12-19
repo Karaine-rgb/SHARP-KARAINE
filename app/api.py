@@ -175,7 +175,8 @@ async def update_match_result(matchup_id: int, body: MatchResult):
     signals against real outcomes - the dashboard has no other way to know
     who won. Both null clears a previously-entered result."""
     await db.execute(
-        "update matchups set home_score = $1, away_score = $2 where id = $3",
+        "update matchups set home_score = $1, away_score = $2,"
+        " score_source = case when $1::integer is null and $2::integer is null then null else 'manual' end where id = $3",
         body.home_score,
         body.away_score,
         matchup_id,
@@ -613,8 +614,10 @@ async def matches_summary(round_label: str | None = None):
         f"""
         select
             m.id, m.pinnacle_matchup_id, m.home_team, m.away_team, m.league_name,
-            m.start_time, m.mjp_round_label, m.is_monitored, m.home_score, m.away_score
+            m.start_time, m.mjp_round_label, m.is_monitored, m.home_score, m.away_score, m.score_source,
+            l.fixture_id as af_fixture_id, l.status_short as af_status, l.source as af_link_source
         from matchups m
+        left join af_fixture_links l on l.matchup_id = m.id
         where {condition}
         order by m.start_time asc
         """,

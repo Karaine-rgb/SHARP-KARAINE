@@ -899,3 +899,32 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .round-bar select, .download-group select { max-width: 100%; min-width: 0; text-overflow: ellipsis; }
 .download-group { min-width: 0; max-width: 100%; }
 @media (max-width: 700px) { .download-group select { max-width: 60vw; } .round-bar select { max-width: 70vw; } }
+
+/* ------------------------------------------------------------ API-Football */
+.af-pill { cursor: pointer; font-family: var(--ui); white-space: nowrap; }
+.af-pill.af-ok { color: var(--accent-2); border-color: rgba(56, 214, 255, 0.55); box-shadow: 0 0 14px rgba(56, 214, 255, 0.16); }
+.af-pill.af-low { color: #ffc36b; border-color: rgba(255, 159, 26, 0.6); box-shadow: 0 0 14px rgba(255, 159, 26, 0.2); }
+.af-pill.af-paused { color: #ff8a8a; border-color: rgba(255, 71, 87, 0.6); box-shadow: 0 0 14px rgba(255, 71, 87, 0.2); }
+.af-pill.af-off { color: var(--text-dim); border-color: var(--border); }
+.af-tools { display: inline-flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.af-tools .btn[disabled] { opacity: 0.45; cursor: not-allowed; }
+.af-tag {
+  display: inline-block;
+  padding: 0 7px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  line-height: 1.6;
+  border: 1px solid;
+  vertical-align: middle;
+}
+.af-tag.af-linked { color: var(--accent); border-color: rgba(45, 255, 160, 0.5); background: rgba(45, 255, 160, 0.08); }
+.af-tag.af-unlinked { color: var(--text-dim); border-color: var(--border); }
+.dd-af { margin-top: 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.dd-af .af-tag { margin-left: 0; }
+.btn-sm { padding: 3px 10px; font-size: 11.5px; }
+.af-cands { flex-basis: 100%; display: grid; gap: 6px; margin-top: 4px; font-size: 13px; }
+.af-cand { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 10px; background: rgba(8, 16, 30, 0.6); }
+@media (max-width: 700px) { .af-tools { margin-left: 0; } }

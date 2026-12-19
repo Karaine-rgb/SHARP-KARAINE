@@ -45,6 +45,33 @@ favorite, and charts of the raw series.
   The movement readings are computed on demand from those snapshots, so
   nothing derived is stored.
 
+## API-Football (optional): linking fixtures and automatic scores
+
+Set `API_FOOTBALL_KEY` (Railway variable) to switch it on. It gives each match a link to its
+API-Football fixture and fills in final scores for you. One key only: their terms forbid several
+accounts to raise the free-plan limit, so there is deliberately no key pool.
+
+- **Budget.** The free plan allows 100 requests a day and 10 a minute. The tool stops at
+  `AF_DAILY_CAP` (default 90) and spaces requests under `AF_MINUTE_CAP` (default 6). Every request is
+  recorded in the `af_request_log` table, so a restart does not forget what was spent; the counter
+  resets at 00:00 UTC, as their quota does. It never retries on its own. The **AF n/90** pill in the
+  top bar shows the spend; nothing but the buttons below and the hourly score job spends requests.
+- **Link fixtures** (round bar): one request per match day finds every fixture of that day; matches are
+  paired by team names and kickoff time. Only clear matches are linked automatically; the rest are
+  left for you: open the match and use **Find fixture**. The name matching was checked on example
+  names only, not tuned on real data, so check the first links it makes.
+- **Fetch scores** (round bar, and automatically about once an hour for linked matches that should have
+  finished): one request per 20 matches. The 90-minute score is used (extra time and penalties are
+  ignored). A score you typed is never overwritten; a different API score is reported as a conflict.
+  Postponed and cancelled matches are reported, not scored. Their data can lag up to 48 hours in some
+  competitions.
+- `AF_MOCK=1` serves built-in sample responses so the dashboard can be tried without spending a request.
+- Details not verified against live responses yet: the base URL (`API_FOOTBALL_BASE_URL`, default
+  `https://v3.football.api-sports.io`), the names of the quota headers, and whether the free plan allows
+  looking up fixtures by date. If it does not, the `errors` text from the API is shown.
+- Their terms forbid reselling the data and may require licences for betting platforms. This tool is for
+  your own analysis; keep the dashboard private.
+
 ## Setup
 
 1. **Database.** Create a Supabase project, open the SQL editor, and run

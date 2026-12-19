@@ -100,5 +100,44 @@ create table if not exists round_downloads (
 """
 
 
+# API-Football integration: a ledger of every request made (so the daily budget
+# survives restarts), the link between a Pinnacle match and an API-Football
+# fixture, and where a stored score came from. Created on startup.
+AF_DDL = [
+    """
+    create table if not exists af_request_log (
+        id            bigserial primary key,
+        requested_at  timestamptz not null default now(),
+        endpoint      text not null,
+        params        text,
+        http_status   integer,
+        results       integer,
+        errors        text,
+        remaining_day integer,
+        limit_day     integer
+    )
+    """,
+    "create index if not exists idx_af_request_log_time on af_request_log (requested_at)",
+    """
+    create table if not exists af_fixture_links (
+        matchup_id        bigint primary key references matchups(id) on delete cascade,
+        fixture_id        bigint not null,
+        af_home           text,
+        af_away           text,
+        af_league         text,
+        af_kickoff        timestamptz,
+        match_score       real,
+        source            text not null default 'auto',
+        linked_at         timestamptz not null default now(),
+        status_short      text,
+        status_checked_at timestamptz
+    )
+    """,
+    "alter table matchups add column if not exists score_source text",
+]
+
+
 async def ensure_schema() -> None:
     await execute(ROUND_DOWNLOADS_DDL)
+    for ddl in AF_DDL:
+        await execute(ddl)

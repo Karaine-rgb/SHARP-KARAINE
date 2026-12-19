@@ -1,0 +1,27 @@
+{
+  "get": "fixtures",
+  "parameters": {"live": "all"},
+  "errors": [],
+  "results": 1,
+  "paging": {"current": 1, "total": 1},
+  "response": [
+    {
+      "fixture": {
+        "id": 239625, "referee": null, "timezone": "UTC", "date": "2020-02-06T14:00:00+00:00", "timestamp": 1580997600,
+        "periods": {"first": 1580997600, "second": null},
+        "venue": {"id": 1887, "name": "Stade Municipal", "city": "Oued Zem"},
+        "status": {"long": "Halftime", "short": "HT", "elapsed": 45, "extra": null}
+      },
+      "league": {"id": 200, "name": "Botola Pro", "country": "Morocco", "logo": "x", "flag": "x", "season": 2019, "round": "Regular Season - 14"},
+      "teams": {
+        "home": {"id": 967, "name": "Rapide Oued ZEM", "logo": "x", "winner": false},
+        "away": {"id": 968, "name": "Wydad AC", "logo": "x", "winner": true}
+      },
+      "goals": {"home": 0, "away": 1},
+      "score": {
+        "halftime": {"home": 0, "away": 1}, "fulltime": {"home": null, "away": null},
+        "extratime": {"home": null, "away": null}, "penalty": {"home": null, "away": null}
+      }
+    }
+  ]
+}

@@ -291,13 +291,26 @@ function steamChips(moves) {
     .join("");
 }
 
+// Small tag on a match row: linked to an API-Football fixture (and how), or not yet linked.
+function afTag(r) {
+  if (r.af_fixture_id) {
+    const how = r.af_link_source === "manual" ? "linked by hand" : "linked automatically";
+    return ` <span class="af-tag af-linked" title="API-Football fixture ${r.af_fixture_id} (${how})${r.af_status ? `, status ${r.af_status}` : ""}">AF</span>`;
+  }
+  return afStatus && afStatus.configured ? ` <span class="af-tag af-unlinked" title="Not linked to an API-Football fixture yet">AF?</span>` : "";
+}
+
+function scoreTitle(r) {
+  return r.score_source === "api" ? "Score filled in from API-Football (type a new one to override)" : "";
+}
+
 function summaryCells(r) {
   const ah = r.ah_detail || {};
   const x2 = r.x2_detail || {};
   return [
     new Date(r.start_time).toLocaleString(),
     null, // countdown cell is updated by tickCountdowns()
-    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}`,
+    `${escapeHtml(r.home_team)} vs ${escapeHtml(r.away_team)}${afTag(r)}`,
     escapeHtml(r.league_name || ""),
     steamChips(r.steam_moves),
     fmtPp(x2.home_pp !== undefined ? (Math.abs(x2.home_pp) >= Math.abs(x2.away_pp) ? x2.home_pp : x2.away_pp) : null),
@@ -321,9 +334,9 @@ function buildSummaryRow(r) {
     .join("");
   return `<tr data-id="${r.id}">${tds}
     <td class="result-cell">
-      <input type="number" class="result-input" data-side="home" value="${scoreValue(r.home_score)}" placeholder="H" min="0">
+      <input type="number" class="result-input" data-side="home" value="${scoreValue(r.home_score)}" placeholder="H" min="0" title="${scoreTitle(r)}">
       <span class="dim">-</span>
-      <input type="number" class="result-input" data-side="away" value="${scoreValue(r.away_score)}" placeholder="A" min="0">
+      <input type="number" class="result-input" data-side="away" value="${scoreValue(r.away_score)}" placeholder="A" min="0" title="${scoreTitle(r)}">
       <button type="button" class="btn btn-ghost result-save" title="Save result">✓</button>
     </td>
   </tr>`;
@@ -341,6 +354,7 @@ function patchSummaryRow(tr, r) {
   });
   [["home", r.home_score], ["away", r.away_score]].forEach(([side, v]) => {
     const input = tr.querySelector(`.result-input[data-side="${side}"]`);
+    if (input.title !== scoreTitle(r)) input.title = scoreTitle(r);
     if (input.dataset.dirty === "1" || document.activeElement === input) return;
     const value = scoreValue(v);
     if (input.value !== value) input.value = value;
@@ -559,6 +573,189 @@ document.getElementById("btn-settings-save").onclick = async () => {
 };
 
 // ---------------------------------------------------------------------------
+// API-Football: request budget, linking matches to fixtures, automatic scores
+// ---------------------------------------------------------------------------
+
+let afStatus = null;
+
+async function loadAfStatus() {
+  try {
+    afStatus = await api("/apifootball/status");
+  } catch (err) {
+    afStatus = null;
+  }
+  renderAfStatus();
+}
+
+function renderAfStatus() {
+  const pill = document.getElementById("af-pill");
+  const tools = document.getElementById("af-tools");
+  if (!afStatus) {
+    pill.classList.add("hidden");
+    tools.classList.add("hidden");
+    return;
+  }
+  pill.classList.remove("hidden");
+  tools.classList.remove("hidden");
+  const s = afStatus;
+  let cls = "af-ok", text = `AF ${s.used_today}/${s.daily_cap}`;
+  if (!s.configured) {
+    cls = "af-off";
+    text = "AF off";
+  } else if (s.paused) {
+    cls = "af-paused";
+    text = `AF ${s.used_today}/${s.daily_cap} · paused`;
+  } else if (s.remaining <= Math.max(5, s.daily_cap * 0.15)) {
+    cls = "af-low";
+  }
+  pill.className = `pill af-pill ${cls}`;
+  pill.textContent = text + (s.mock ? " · mock" : "");
+  pill.title = s.configured
+    ? `API-Football: ${s.used_today} of ${s.daily_cap} requests used today (the plan allows ${s.plan_limit}; the rest is a reserve). ${s.remaining} left. Resets at 00:00 UTC.${s.paused ? " Paused until then." : ""}`
+    : "API-Football is off: set API_FOOTBALL_KEY on the server.";
+  document.getElementById("btn-af-link").disabled = !s.configured || s.paused;
+  document.getElementById("btn-af-scores").disabled = !s.configured || s.paused;
+}
+
+document.getElementById("af-pill").onclick = () => {
+  if (!afStatus) return;
+  askYesNo(
+    "API-Football requests",
+    afStatus.configured
+      ? `Used today: ${afStatus.used_today} of ${afStatus.daily_cap} (the free plan allows ${afStatus.plan_limit}; the difference is a reserve so the account is never suspended).\nLeft today: ${afStatus.remaining}.\nResets at 00:00 UTC.\nAutomatic scores: ${afStatus.auto_results ? "on (about once an hour, only for linked matches that should have finished)" : "off"}.`
+      : "No API_FOOTBALL_KEY is set on the server, so API-Football is switched off.",
+    "OK",
+    null
+  );
+};
+
+async function afCall(path, options) {
+  const res = await fetch(`${API}${path}`, options && { headers: { "Content-Type": "application/json" }, ...options });
+  let body = null;
+  try {
+    body = await res.json();
+  } catch (err) {
+    /* not json */
+  }
+  if (!res.ok) throw new Error((body && body.detail) || `HTTP ${res.status}`);
+  return body;
+}
+
+document.getElementById("btn-af-link").onclick = async () => {
+  if (!currentRound) return;
+  try {
+    const plan = await afCall(`/apifootball/link/plan?round_label=${encodeURIComponent(currentRound)}`);
+    if (!plan.unlinked) {
+      await askYesNo("Link fixtures", "Every match in this round is already linked to an API-Football fixture.", "OK", null);
+      return;
+    }
+    if (!plan.affordable) {
+      await askYesNo("Link fixtures", `This needs ${plan.requests_needed} request(s) but only ${plan.budget_remaining} are left today. Try again after 00:00 UTC.`, "OK", null);
+      return;
+    }
+    const ok = await askYesNo(
+      "Link fixtures",
+      `Match ${plan.unlinked} unlinked match${plan.unlinked === 1 ? "" : "es"} to API-Football fixtures.\nThis looks up ${plan.dates.length} match day${plan.dates.length === 1 ? "" : "s"} and uses ${plan.requests_needed} of your daily requests (${plan.budget_remaining} left today).`,
+      "Link"
+    );
+    if (!ok) return;
+    const rep = await afCall("/apifootball/link/auto", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const lines = [`Linked ${rep.linked.length}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`];
+    if (rep.needs_manual.length) {
+      lines.push("", `${rep.needs_manual.length} need a manual choice (open the match and use "Find fixture"):`);
+      rep.needs_manual.forEach((m) => lines.push(`• ${m.home} v ${m.away} - ${m.why}`));
+    }
+    if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
+    await askYesNo("Link fixtures", lines.join("\n"), "OK", null);
+  } catch (err) {
+    await askYesNo("Link fixtures", `Could not link: ${err.message}`, "OK", null);
+  }
+  await loadAfStatus();
+  loadSummary(true);
+};
+
+document.getElementById("btn-af-scores").onclick = async () => {
+  if (!currentRound) return;
+  const ok = await askYesNo(
+    "Fetch scores",
+    "Ask API-Football for the final (90-minute) score of every linked match in this round that should have finished.\nScores you typed yourself are never overwritten.\nUses 1 request per 20 matches (usually 1).",
+    "Fetch"
+  );
+  if (!ok) return;
+  try {
+    const rep = await afCall("/apifootball/results/fetch", { method: "POST", body: JSON.stringify({ round_label: currentRound }) });
+    const lines = [];
+    if (!rep.checked) lines.push("Nothing to fetch: every linked match that has finished already has a score.");
+    else lines.push(`Checked ${rep.checked}. Used ${rep.requests_used} request${rep.requests_used === 1 ? "" : "s"}.`);
+    if (rep.updated.length) lines.push("", `Filled in ${rep.updated.length}:`, ...rep.updated.map((u) => `• ${u.match}  ${u.score}`));
+    if (rep.conflicts.length) lines.push("", "Differs from what you typed (yours kept):", ...rep.conflicts.map((c) => `• ${c.match}  you ${c.typed}, API ${c.api}`));
+    if (rep.not_finished.length) lines.push("", `Not finished yet (${rep.not_finished.length}): ` + rep.not_finished.map((n) => `${n.match} [${n.status}]`).join(", "));
+    if (rep.void.length) lines.push("", "Postponed or cancelled: " + rep.void.map((n) => `${n.match} [${n.status}]`).join(", "));
+    if (rep.errors.length) lines.push("", ...rep.errors.map((e) => `Problem: ${e}`));
+    await askYesNo("Fetch scores", lines.join("\n"), "OK", null);
+  } catch (err) {
+    await askYesNo("Fetch scores", `Could not fetch scores: ${err.message}`, "OK", null);
+  }
+  await loadAfStatus();
+  loadSummary(true);
+};
+
+// Link panel in the match drill-down: shows the link and lets you pick or remove one by hand.
+async function renderDdAf(matchupId) {
+  const el = document.getElementById("dd-af");
+  if (!afStatus || !afStatus.configured) {
+    el.innerHTML = "";
+    return;
+  }
+  let link;
+  try {
+    link = await api(`/apifootball/link?matchup_id=${matchupId}`);
+  } catch (err) {
+    el.innerHTML = "";
+    return;
+  }
+  if (currentDrilldownId !== matchupId) return;
+  if (link.linked) {
+    el.innerHTML = `<span class="af-tag af-linked">AF</span> <span class="small">${escapeHtml(link.home)} v ${escapeHtml(link.away)}${link.status ? ` · ${escapeHtml(link.status)}` : ""} · fixture ${link.fixture_id} (${link.source === "manual" ? "by hand" : "automatic"})</span> <button class="btn btn-ghost btn-sm" id="af-unlink">Unlink</button>`;
+    document.getElementById("af-unlink").onclick = async () => {
+      await afCall(`/apifootball/link?matchup_id=${matchupId}`, { method: "DELETE" });
+      await renderDdAf(matchupId);
+      loadSummary(true);
+    };
+  } else {
+    el.innerHTML = `<span class="af-tag af-unlinked">AF?</span> <span class="small dim">Not linked to an API-Football fixture.</span> <button class="btn btn-ghost btn-sm" id="af-find">Find fixture</button><div id="af-cands" class="af-cands"></div>`;
+    document.getElementById("af-find").onclick = async () => {
+      const box = document.getElementById("af-cands");
+      box.textContent = "Looking up fixtures (uses up to 1 request)…";
+      try {
+        const out = await afCall(`/apifootball/link/candidates?matchup_id=${matchupId}`);
+        if (!out.candidates.length) {
+          box.textContent = "No fixture found within a day of this kickoff.";
+        } else {
+          box.innerHTML = out.candidates
+            .map(
+              (c, i) =>
+                `<div class="af-cand"><span>${escapeHtml(c.home)} v ${escapeHtml(c.away)} <span class="dim">· ${escapeHtml(c.country || "")} ${escapeHtml(c.league || "")} · ${new Date(c.kickoff).toLocaleString()}${c.swapped ? " · home/away reversed" : ""}</span></span> <button class="btn btn-ghost btn-sm" data-af-pick="${i}">Link</button></div>`
+            )
+            .join("");
+          box.querySelectorAll("[data-af-pick]").forEach((b) => {
+            b.onclick = async () => {
+              b.disabled = true;
+              await afCall("/apifootball/link", { method: "PUT", body: JSON.stringify({ matchup_id: matchupId, fixture_id: out.candidates[Number(b.dataset.afPick)].fixture_id }) });
+              await renderDdAf(matchupId);
+              loadSummary(true);
+            };
+          });
+        }
+      } catch (err) {
+        box.textContent = `Could not look up fixtures: ${err.message}`;
+      }
+      loadAfStatus();
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Storage: database size and deleting old rounds
 // ---------------------------------------------------------------------------
 
@@ -606,7 +803,7 @@ async function refreshStorageBanner() {
 }
 document.getElementById("storage-banner").onclick = () => document.getElementById("btn-storage").click();
 
-function askYesNo(title, text, yesLabel = "Yes") {
+function askYesNo(title, text, yesLabel = "Yes", noLabel = "No") {
   return new Promise((resolve) => {
     const modal = document.getElementById("modal-confirm");
     const yes = document.getElementById("confirm-yes");
@@ -614,9 +811,12 @@ function askYesNo(title, text, yesLabel = "Yes") {
     document.getElementById("confirm-title").textContent = title;
     document.getElementById("confirm-text").textContent = text;
     yes.textContent = yesLabel;
+    no.textContent = noLabel || "No";
+    no.style.display = noLabel === null ? "none" : "";
     const done = (answer) => {
       modal.classList.add("hidden");
       yes.onclick = no.onclick = null;
+      no.style.display = "";
       resolve(answer);
     };
     yes.onclick = () => done(true);
@@ -1298,6 +1498,7 @@ async function openDrilldown(matchupId) {
   const { home_score, away_score } = detail.matchup;
   const resultSuffix = home_score !== null && away_score !== null ? ` (${home_score}-${away_score})` : "";
   document.getElementById("dd-title").textContent = `${detail.matchup.home_team} vs ${detail.matchup.away_team}${resultSuffix}`;
+  renderDdAf(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
   tickCountdowns();
@@ -1429,11 +1630,13 @@ document.addEventListener("pointermove", (e) => {
 
 async function init() {
   await loadRounds();
+  await loadAfStatus();
   await loadSummary();
   await loadDownloadRounds();
   connectWs();
   refreshStorageBanner();
   setInterval(refreshStorageBanner, 60000);
+  setInterval(loadAfStatus, 60000); // local numbers only: this never calls API-Football
   setInterval(() => {
     if (!document.hidden) loadSummary().catch(() => {});
   }, 30000);

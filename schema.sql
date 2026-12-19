@@ -158,3 +158,33 @@ select
 from market_snapshots ms
 join matchups m on m.id = ms.matchup_id
 order by m.id, ms.captured_at;
+
+-- API-Football integration (also created automatically at startup).
+create table if not exists af_request_log (
+    id            bigserial primary key,
+    requested_at  timestamptz not null default now(),
+    endpoint      text not null,
+    params        text,
+    http_status   integer,
+    results       integer,
+    errors        text,
+    remaining_day integer,
+    limit_day     integer
+);
+create index if not exists idx_af_request_log_time on af_request_log (requested_at);
+
+create table if not exists af_fixture_links (
+    matchup_id        bigint primary key references matchups(id) on delete cascade,
+    fixture_id        bigint not null,
+    af_home           text,
+    af_away           text,
+    af_league         text,
+    af_kickoff        timestamptz,
+    match_score       real,
+    source            text not null default 'auto',   -- auto | manual
+    linked_at         timestamptz not null default now(),
+    status_short      text,
+    status_checked_at timestamptz
+);
+
+alter table matchups add column if not exists score_source text;   -- manual | api | null (null with a score = treated as manual)
