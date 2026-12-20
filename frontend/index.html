@@ -266,10 +266,11 @@
         <strong>how key each absentee has been this season</strong> (minutes, goals + assists, rating), the table, rest days and cup / European congestion, weather and referee.
         <strong>Copy Gemini prompt</strong> puts it on your clipboard, with instructions to read each club's own national media in its language, to paste into Gemini or any chat that can
         search the web: nothing is sent from the server.
-        <strong>Ask AI</strong> does a research run: searches in each club's language with a country boost and on its national outlets, reads the most useful articles in full, takes notes,
-        follows up on what it found, then asks a free-tier model (Groq) to write a per-team file (team news, form, key absentees, motivation, rotation risk) from this tool's data and
-        those numbered, dated sources. It takes 1-2 minutes and uses about 12 search credits and 2 AI requests. It explains the situation and the uncertainty; it makes no pick, and nothing
-        here has been shown to predict results. A small model can still misread, mis-cite or add detail, so check the sources; a warning appears if it quotes season statistics the tool did not supply.
+        <strong>Ask AI</strong> does a research run (searches in each club's language and on its national outlets, reads the most useful articles in full, takes notes, follows up on what it found)
+        and then writes a <strong>short verdict</strong> from all of it and this tool's data: why the match is hard to bet on (ranked reasons, with the outcome each keeps live), what the price suggests makes it
+        a jackpot fit (an inference: the tool does not know how the bookmaker chooses jackpot matches), the team news that matters, and what to check before kickoff. It takes 1-2 minutes (the model's per-minute limit)
+        and uses about 12 search credits and 2 AI requests. It makes no pick, and nothing here has been shown to predict results. A small model can still misread or mis-cite, so check the sources; a warning
+        appears if it quotes season statistics the tool did not supply or if its answer was cut off.
       </p>
       <div class="odds-head">
         <button id="brief-copy" class="btn btn-ghost btn-sm">Copy Gemini prompt</button>

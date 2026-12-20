@@ -307,7 +307,7 @@ def test_messages_respect_the_size_caps():
     msg = match_brief.reader_message(pack, docs, 13000)
     assert len(msg) <= 13000 and msg.startswith("MATCH: Liverpool (home) vs Tottenham (away)") and "[1] " in msg
     big = match_brief.synth_message("F" * 5000, "N" * 4000, docs, docs[:3], 9000)
-    assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("that the tool does not show?")
+    assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("makes it a jackpot-draw fit?")
     small = match_brief.synth_message("facts", "", docs[:2], [], 15000)
     assert "NOTES FROM ARTICLES:\n(none)" in small and "FOLLOW-UP SEARCH RESULTS" not in small
 
@@ -397,7 +397,7 @@ async def test_run_ask_searches_reads_pages_takes_notes_follows_up_and_writes(wi
     assert "FULL TEXT of https://" in reader["messages"][1]["content"] and reader["messages"][0]["content"].startswith("You read football news excerpts")
     wmsg = writer["messages"][1]["content"]
     assert "FACTS:\nMATCH: Liverpool (home)" in wmsg and "Van Dijk doubtful with a knee problem [1]" in wmsg and "SOURCES:\n[1] " in wmsg and "FOLLOW-UP SEARCH RESULTS" in wmsg
-    assert writer["max_completion_tokens"] == 2000 and writer["reasoning_effort"] == "medium" and reader["max_completion_tokens"] == 1700 and reader["reasoning_effort"] == "low" and "do not recompute them" in writer["messages"][0]["content"]
+    assert writer["max_completion_tokens"] == 1500 and writer["reasoning_effort"] == "medium" and reader["max_completion_tokens"] == 1700 and reader["reasoning_effort"] == "low" and "AT MOST 380 words" in writer["messages"][0]["content"] and "UNCERTAINTY SIGNALS" in writer["messages"][0]["content"]
     # answer: citations normalised, sources flagged
     assert out["answer"] == "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]" and out["notes"].startswith("- Van Dijk doubtful")
     cited = {s["n"] for s in out["sources"] if s["cited"]}
@@ -580,9 +580,10 @@ async def test_tavily_extract_costs_a_credit_per_five_pages_and_skips_failures()
 
 def test_clean_answer_normalises_citation_brackets():
     assert match_brief.clean_answer("Out: Van Dijk【5】 and Endo【9†L1-L3】; see 【FACTS】.") == "Out: Van Dijk[5] and Endo[9]; see (facts)."
+    assert match_brief.clean_answer("Check lineups【NOTE [11]】 and the signals【UNCERTAINTY SIGNALS】.") == "Check lineups[11] and the signals(facts)."
     assert match_brief.clean_answer("plain [2] stays") == "plain [2] stays"
     assert "58 matches" in match_brief.SYNTH_SYSTEM and "58 matches" in match_brief.TASK
-    assert "START EVERY BULLET WITH THE TEAM" in match_brief.READER_SYSTEM and "ALL eleven names" in match_brief.READER_SYSTEM and "never write placeholders" in match_brief.SYNTH_SYSTEM
+    assert "START EVERY BULLET WITH THE TEAM" in match_brief.READER_SYSTEM and "ALL eleven names" in match_brief.READER_SYSTEM and "**Check before kickoff**" in match_brief.SYNTH_SYSTEM
     assert "(inference)" in match_brief.SYNTH_SYSTEM and "EARLIER game" in match_brief.READER_SYSTEM and "do not search for those" in match_brief.READER_SYSTEM
 
 
@@ -653,3 +654,27 @@ async def test_stale_team_news_is_refreshed_before_the_facts_are_built(wired, mo
     monkeypatch.setattr(wired["db"], "fetchrow", fresh)
     await match_brief.run_ask(7)
     assert calls == []                                                           # recent news is not fetched again
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_verdict_is_written_again_with_light_reasoning(wired):
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append(body["reasoning_effort"])
+        if len(seen) == 1:
+            return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "FOLLOWUPS:\nNOTES:\n- x"}, "finish_reason": "stop"}], "usage": {"total_tokens": 800}})
+        if len(seen) == 2:                                           # the writer, medium reasoning: cut off mid-sentence
+            return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "**Verdict** it is hard because"}, "finish_reason": "length"}], "usage": {"total_tokens": 2200}})
+        return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": WRITER_REPLY}, "finish_reason": "stop"}], "usage": {"total_tokens": 1500}})
+    wired["groq"]._transport = httpx.MockTransport(handler)
+    steps = []
+    out = await match_brief.run_ask(7, lambda step, detail="": steps.append(detail))
+    assert seen == ["low", "medium", "low"] and out["answer"].startswith("**Team news**") and out["warnings"] == []
+    assert any("cut off" in d for d in steps)
+    # still cut off after the retry: the answer is shown with a visible warning
+    seen.clear()
+    wired["groq"]._transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "partial"}, "finish_reason": "length"}], "usage": {"total_tokens": 900}}))
+    out = await match_brief.run_ask(7)
+    assert any("cut off" in w for w in out["warnings"])

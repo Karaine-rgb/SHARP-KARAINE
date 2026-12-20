@@ -314,3 +314,59 @@ def test_the_final_prompt_says_when_there_are_no_absentee_stats():
     rich = match_brief.synth_message(match_brief.render_facts(research_pack()), "notes", docs, [], 14000)
     assert "contain NO season statistics" not in rich and "most important first" in rich
     assert "ONLY be copied from the FACTS lines under OUT/DOUBTFUL" in match_brief.SYNTH_SYSTEM and "unless the FACTS say 'local derby'" in match_brief.SYNTH_SYSTEM
+
+
+# ----------------------------------------------------------------------------------------------- uncertainty signals and the verdict
+def signal_pack(probs=(0.37, 0.30, 0.33), ah=(0.0, 0.0)):
+    pack = research_pack()
+    pack["pinnacle"] = {"now": list(probs), "open": [0.36, 0.30, 0.34], "move_pp": [1.2, 0.0, -1.2], "snapshots": 8, "margin_pct": 3.0}
+    pack["ah"] = {"opening": ah[0], "current": ah[1]}
+    return pack
+
+
+def test_uncertainty_signals_describe_what_keeps_the_match_open():
+    sig = match_brief.uncertainty_signals(signal_pack())
+    text = "\n".join(sig)
+    assert sig[0].startswith("UNCERTAINTY SIGNALS") and "descriptive, not validated predictors" in sig[0]
+    assert "Price shape: Liverpool is the most likely outcome at 37.0% (no clear favourite), only 4.0 points ahead of Tottenham" in text and "the draw is 30.0%" in text
+    assert "outcome uncertainty 1.00 (1.00 = all three outcomes equally likely)" in text
+    assert "Movement: Liverpool has moved +1.2 points" in text
+    assert "a level opening line (39% of the 115 matches" in text
+    assert "Market views disagree on the favourite." in text                       # the fixture pack says the views disagree (no names given)
+
+
+def test_signals_for_a_clear_favourite_and_key_absences():
+    pack = signal_pack(probs=(0.62, 0.22, 0.16), ah=(-1.0, -1.25))
+    text = "\n".join(match_brief.uncertainty_signals(pack))
+    assert "(a clear favourite)" in text and "Handicap: opened at -1, now -1.25." in text and "level opening line" not in text
+    assert "Key absences for Liverpool (regulars with at least half the team's minutes): Star Forward (doubtful, 96% of minutes)" in text
+    assert "Key absences for Tottenham" not in text
+    assert "Lineups are only predicted so far" in text
+    pack["pinnacle"] = None
+    pack["ah"] = None
+    pack["views"] = None
+    pack["news"] = None
+    assert match_brief.uncertainty_signals(pack) == []
+
+
+def test_signals_note_disagreement_and_congestion():
+    pack = signal_pack()
+    pack["views"]["agreement"] = {"same_favourite": False, "picks": {"pinnacle": "home", "model": "away"}}
+    def g(days, comp):
+        return {"date": "2026-12-12", "opponent": "Someone", "home": True, "competition": comp, "round": None, "days": days, "result": "W 1-0"}
+    pack["views"]["context"]["situation"] = {"schedule": {"home": {"last": [g(-3.0, "League Cup")], "next": []}, "away": {"last": [g(-7.0, "league")], "next": []}}}
+    text = "\n".join(match_brief.uncertainty_signals(pack))
+    assert "Market views disagree on the favourite: Pinnacle Liverpool, BSD goals model Tottenham." in text
+    assert "Rest: Liverpool 3.0 days since the last game, Tottenham 7.0 (Liverpool played League Cup 3 days before)." in text
+    facts = match_brief.render_facts(pack)
+    assert facts.rstrip().splitlines()[-1].startswith("- ") and "UNCERTAINTY SIGNALS" in facts
+    assert "UNCERTAINTY SIGNALS" in match_brief.render_facts(pack, compact=True)
+
+
+def test_the_verdict_prompt_has_the_requested_structure():
+    s = match_brief.SYNTH_SYSTEM
+    for needle in ("AT MOST 380 words", "**Verdict**", "**Why it is hard to bet on**", "3 to 5 numbered reasons", "which outcome it keeps live (home / draw / away)", "**What the price says**",
+                   "does NOT know how the bookmaker chooses jackpot matches", "this part is inference", "**Team news that matters**", "**Check before kickoff**", "No pick",
+                   "Finish every section"):
+        assert needle in s, needle
+    assert "VERDICT" in match_brief.TASK and "do not know how the bookmaker chooses jackpot matches" in match_brief.TASK

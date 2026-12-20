@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import logging
 import re
 from datetime import datetime, timezone
@@ -150,6 +151,71 @@ def _research_form_lines(res: dict | None, home: str, away: str, compact: bool) 
     return L
 
 
+def uncertainty_signals(pack: dict) -> list[str]:
+    """What, in the data, keeps this match uncertain - computed, not written by a model. The thresholds are descriptive labels, not validated predictors
+    (this tool's own backtests found no predictive value in the price-movement signals)."""
+    m = pack["match"]
+    home, away = m["home"], m["away"]
+    L = []
+    p = pack["pinnacle"]
+    if p:
+        probs = p["now"]
+        names = [home, "the draw", away]
+        order = sorted(range(3), key=lambda i: -probs[i])
+        top, second = probs[order[0]], probs[order[1]]
+        h = -sum(x * math.log(x) for x in probs if x > 0) / math.log(3)
+        shape = "no clear favourite" if top < 0.45 else "a clear favourite" if top >= 0.55 else "a moderate favourite"
+        L.append(f"- Price shape: {names[order[0]]} is the most likely outcome at {top * 100:.1f}% ({shape}), only {(top - second) * 100:.1f} points ahead of {names[order[1]]}; "
+                 f"the draw is {probs[1] * 100:.1f}% (the draw price averages about 28% in this tool's 175-match history); outcome uncertainty {h:.2f} (1.00 = all three outcomes equally likely).")
+        big = max(range(3), key=lambda i: abs(p["move_pp"][i])) if p["snapshots"] > 1 else None
+        if big is not None and abs(p["move_pp"][big]) >= 1.0:
+            L.append(f"- Movement: {names[big]} has moved {p['move_pp'][big]:+.1f} points since the first price this tool saw.")
+    ah = pack["ah"]
+    if ah and ah.get("opening") is not None:
+        op, cur = ah["opening"], ah["current"]
+        note = (" - a level opening line (39% of the 115 matches in this tool's history opened that way)" if op == 0
+                else " - a tight line, the market sees the sides as close" if abs(op) <= 0.25 else "")
+        L.append(f"- Handicap: opened at {op:+g}, now {cur:+g}{note}.")
+    v = pack["views"]
+    if v:
+        others = [x for x in v["sources"] if x["name"] != "pinnacle" and x["delta_pp"][0] is not None]
+        if v["agreement"].get("same_favourite") is False:
+            picks = v["agreement"].get("picks") or {}
+            who = lambda val: home if val == "home" else away if val == "away" else "the draw"
+            L.append("- Market views disagree on the favourite" + (": " + ", ".join(f"{VIEW_NAMES.get(k, k)} {who(val)}" for k, val in picks.items()) if picks else "") + ".")
+        elif others:
+            spread = max(abs(d) for x in others for d in x["delta_pp"])
+            if spread >= 3.0:
+                L.append(f"- The other market views sit up to {spread:.1f} points from Pinnacle on some outcome (3 or more is flagged).")
+        for a in v.get("alerts") or []:
+            L.append(f"- Schedule alert: {a['text']}.")
+        sit = (v.get("context") or {}).get("situation") or {}
+        rest = {}
+        for side, name in (("home", home), ("away", away)):
+            last = ((sit.get("schedule") or {}).get(side) or {}).get("last") or []
+            if last:
+                rest[name] = (-last[-1]["days"], last[-1]["competition"])
+        if len(rest) == 2:
+            (n1, (d1, c1)), (n2, (d2, c2)) = rest.items()
+            notes = [f"{n} played {c} {d:.0f} days before" for n, (d, c) in rest.items() if c != "league" and d <= 5]
+            if abs(d1 - d2) >= 1.5 or notes:
+                L.append(f"- Rest: {n1} {d1:.1f} days since the last game, {n2} {d2:.1f}" + (f" ({'; '.join(notes)})" if notes else "") + ".")
+    n = pack["news"]
+    if n and n.get("linked"):
+        squads = (((v or {}).get("context") or {}).get("research") or {}).get("squads") or {}
+        for side, name in (("home", home), ("away", away)):
+            rows = team_research.absentee_rows(n["absences"][side], squads.get(side) or []) if n["absences"][side] else []
+            key = [r for r in rows if (r.get("minutes_share") or 0) >= 0.5]
+            if key:
+                L.append(f"- Key absences for {name} (regulars with at least half the team's minutes): " + ", ".join(f"{r['name']} ({r['status']}, {r['minutes_share'] * 100:.0f}% of minutes)" for r in key[:4]) + ".")
+            elif n["absences"][side]:
+                L.append(f"- {name}: {len(n['absences'][side])} listed out or doubtful, none a regular with half the team's minutes (or no season stats were found).")
+        lu = n.get("lineups")
+        if lu and lu.get("status") == "predicted":
+            L.append("- Lineups are only predicted so far, not confirmed.")
+    return ["UNCERTAINTY SIGNALS (computed by this tool from the data above; labels are descriptive, not validated predictors):"] + L if L else []
+
+
 def render_facts(pack: dict, compact: bool = False) -> str:
     """The match as text. `compact` keeps the form to one summary line per list and fewer absentees (used for a whole round, and when the text is too long)."""
     m, L = pack["match"], []
@@ -233,6 +299,7 @@ def render_facts(pack: dict, compact: bool = False) -> str:
         if lu and lu.get("status") != "unavailable":
             L.append(f"LINEUPS: {lu['status']}" + (" (BSD's prediction, not official)" if lu["status"] == "predicted" else "")
                      + "".join(f"; {nm} {lu[sd]['formation']}" for sd, nm in (("home", home), ("away", away)) if lu.get(sd) and lu[sd].get("formation")))
+    L.extend(uncertainty_signals(pack))
     return "\n".join(L)
 
 
@@ -244,6 +311,7 @@ For EACH team (home side first):
 4. MOTIVATION: league position and what is at stake (title, Europe, relegation, cup), derby or rivalry, a recent manager change or pressure on the manager.
 5. ROTATION RISK: fixture congestion around this game (the schedule is in the data), cup or European games, the manager's habits, whether key players are being rested or managed.
 Then for the match: head-to-head context, conditions (weather, pitch, referee tendencies), where the market views disagree, and what is still uncertain.
+Finish with a short VERDICT: the 3 to 5 biggest reasons this match is hard to bet on, ranked, each with the outcome it keeps live (home / draw / away), and what the prices suggest makes it a good jackpot-draw match (I do not know how the bookmaker chooses jackpot matches, so label that part as inference from the price shape, the market disagreement and the news uncertainty).
 (In my own small test of 58 matches Pinnacle's price followed team strength plus home advantage, and recent form added nothing detectable, so treat any claim that the price "reflects form" with caution unless you find evidence.)
 Rules: keep three things apart - "from the data above", "from the web (outlet + date)" and "my inference". Do not invent facts or statistics; if you cannot find something, say so. Give no pick and no certainty: this is for understanding the situation."""
 
@@ -358,25 +426,24 @@ READER_SYSTEM = ("You read football news excerpts for someone assessing an upcom
                  "Keep the notes to at most 25 bullets.\n"
                  "Reply in exactly this form, FOLLOWUPS first:\nFOLLOWUPS:\n- search query\n- search query\nNOTES:\n- ...\n- ...")
 
-SYNTH_SYSTEM = ("You are a careful football analyst helping someone understand a match before betting. You receive FACTS from their tracking tool, NOTES taken from articles "
-                "(some from each club's own national media, in other languages) and SOURCES with dates. Write the research file they would otherwise have to compile themselves.\n"
-                "The FACTS already hold, with exact numbers, each team's last five games (how each was won or lost, opposition strength, red cards, penalties, VAR), the last five at the "
-                "relevant venue, and each absentee's season minutes, goals + assists and rating: USE those numbers, do not recompute them, and add the web context to them "
-                "(for example whether a red card or a penalty in one of those games was controversial, or why a result happened). Do not repeat a fact without adding something.\n"
-                "Structure - for EACH team (home first) these five parts, one short paragraph or a few bullets each:\n"
-                "**Team news** (from the notes; name the local outlet when there is one); **Form** (the last five, and home/away; how they were won or lost, against what opposition, any refereeing influence; do the results flatter or hurt them); "
-                "**Key absentees** (who, and how key this season, using the FACTS numbers; who replaces him); **Motivation** (position, stakes, derby, manager pressure); **Rotation risk** (congestion, cup / European games, resting).\n"
-                "Then for the match: **Likely XIs**; **Conditions** (weather, pitch, referee); **What the price may be missing or already include**; **Red flags / what makes it hard**; **Still unknown**.\n"
+SYNTH_SYSTEM = ("You write a short, decisive analysis of why ONE football match is hard to bet on, for someone choosing results in a 17-match jackpot. You receive FACTS from their tracking tool "
+                "(including UNCERTAINTY SIGNALS the tool computed, each side's last five games with opposition strength and referee events, and each absentee's season importance), "
+                "NOTES taken from articles (some from each club's own national media, in other languages) and SOURCES with dates. Digest all of it and answer in AT MOST 380 words, in exactly this structure:\n"
+                "**Verdict** - one sentence: how hard the match is and the single biggest reason.\n"
+                "**Why it is hard to bet on** - 3 to 5 numbered reasons, most important first. Each: the point, the evidence (numbers from the FACTS; [n] for anything from the web) and which outcome it keeps live (home / draw / away).\n"
+                "**What the price says** - what Pinnacle's fair prices and the other market views imply, and why a jackpot compiler would want a match like this. The tool does NOT know how the bookmaker chooses "
+                "jackpot matches: say that this part is inference, and base it on the price shape, the market disagreement and the news uncertainty.\n"
+                "**Team news that matters** - only what changes the picture, at most two bullets per side: key absentees with their FACTS numbers, doubtful or only-predicted lineups, motivation, rotation or congestion.\n"
+                "**Check before kickoff** - two or three specific things (name the players or lineups to confirm).\n"
                 "Rules: use ONLY the FACTS, NOTES and SOURCES. Cite every web claim as [n]; FACTS need no citation. If something is not covered write 'not found'. Flag items older than a week. "
                 "Each note starts with the team it concerns: keep every fact under that team and never move a player to the other side. "
-                "For the likely XI copy a full XI from the notes if they have one (say predicted or confirmed and the date); never write placeholders like [-]: if the notes have no XI, write 'not found'. "
                 "Never invent names, quotes, statistics or lineups. Season statistics (minutes, goals, assists, ratings, shares) may ONLY be copied from the FACTS lines under OUT/DOUBTFUL; never estimate or recall them. "
                 "Do not add a player's position, first name, age or nationality unless the NOTES or FACTS give it. Do not call a match a derby or a rivalry unless the FACTS say 'local derby' or a source says so. "
                 "When a number from the web conflicts with the FACTS (league position, points), use the FACTS and say they differ. "
                 "Do not add tactical or stakes commentary that no source or fact states; if you infer something, label it (inference) and keep inferences few. "
                 "Do not judge whether the price is right or wrong. No pick, no tip, no confidence level. In the tool owner's own small test (58 matches) Pinnacle's price followed "
                 "team strength plus home advantage and recent form added nothing detectable, so do not claim the price 'reflects form' without evidence. "
-                "Be specific and complete: about 700 words.")
+                "Finish every section: be brief rather than long.")
 
 
 def parse_reader(text: str) -> tuple[str, list[str]]:
@@ -427,7 +494,7 @@ def synth_message(facts: str, notes: str, docs: list[dict], followup_docs: list[
     """Facts, notes, follow-up results and sources, each within its own share so that a long fact sheet cannot crowd out the notes."""
     sources = "\n".join(f"[{d['n']}] {d['title'][:100]} ({d['published'] or 'date unknown'}) {_domain(d['url'])}" for d in docs)[:1500]
     extra = "\n\n".join(f"[{d['n']}] {d['title'][:100]} ({d['published'] or 'date unknown'})\n{d['content'][:450]}" for d in followup_docs)[:1500]
-    tail = f"\n\nSOURCES:\n{sources}\n\nQuestion: What makes this game hard to bet on, and what do I need to know that the tool does not show?"
+    tail = f"\n\nSOURCES:\n{sources}\n\nQuestion: Why is this match hard to bet on, and what does the price suggest makes it a jackpot-draw fit?"
     room = max_chars - len(tail) - (len(extra) + 40 if extra else 0)
     notes_cap = min(NOTES_CAP, max(500, room - FACTS_CAP - 60))
     facts_cap = max(1000, room - min(len(notes or "(none)"), notes_cap) - 60)
@@ -454,9 +521,11 @@ def unsupported_stats(answer: str, facts: str) -> list[str]:
 
 
 def clean_answer(text: str) -> str:
-    """Models sometimes write citations as 【5】 or 【FACTS】; show them as [5] / (facts) so the page can link them."""
-    text = re.sub(r"【\s*(\d{1,2})[^】]*】", r"[\1]", text)
-    return re.sub(r"【\s*FACTS?\s*】", "(facts)", text, flags=re.I)
+    """Models sometimes write citations as 【5】, 【NOTE [11]】 or 【FACTS】 / 【UNCERTAINTY SIGNALS】; show them as [5] / (facts) so the page can link them."""
+    def fix(m):
+        nums = re.findall(r"\d{1,2}", m.group(1))
+        return "[" + "][".join(nums[:2]) + "]" if nums else "(facts)"
+    return re.sub(r"【([^】]*)】", fix, text)
 
 
 def _team_words(name: str) -> list[str]:
@@ -607,7 +676,10 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
                     follow_docs += add(found)
             step_name[0] = "Writing the brief"
             progress(step_name[0])
-            out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=2000, temperature=0.2, reasoning=settings.groq_reasoning)
+            out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=1500, temperature=0.2, reasoning=settings.groq_reasoning)
+            if out.get("truncated") and settings.groq_reasoning != "low":      # cut off (reasoning used the budget): once more with light reasoning
+                progress("Writing the brief", "the first attempt was cut off; trying again")
+                out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=1500, temperature=0.2, reasoning="low")
         finally:
             llm.client.on_wait = None
         answer = clean_answer(out["text"])
