@@ -1862,6 +1862,9 @@ function lineSummary(series) {
 
 const LINE_DASHED = 2; // LightweightCharts.LineStyle.Dashed
 
+// Margin figures are shown to three decimals everywhere (axes, hover line, summary, comparison table): nothing is rounded to a whole number.
+const fmtMargin = (v) => Number(v).toFixed(3);
+
 // One chart per market holding everything the two old margin charts showed, on two axes: LEFT axis, solid lines: the total margin (%) and each pick's
 // margin (pp); RIGHT axis, dashed lines: each pick's share of the total margin (%). Hovering fills the line under the chart with every value at that moment.
 function drawMarginChart(detail, market, id, color) {
@@ -1873,7 +1876,7 @@ function drawMarginChart(detail, market, id, color) {
   const cutoffs = detail.betslip_cutoffs;
   const ls = lineSummary(series);
   const lineText = ls ? ` · line ${ls.first} → ${ls.last} (${ls.changes} change${ls.changes === 1 ? "" : "s"})` : "";
-  const sh = (r, i) => (r[`share_${i}`] == null ? "—" : `${r[`share_${i}`].toFixed(1)}%`);
+  const sh = (r, i) => (r[`share_${i}`] == null ? "—" : `${fmtMargin(r[`share_${i}`])}%`);
   document.getElementById(`note-margin-${id}`).textContent =
     "Margin = the bookmaker's overround. Solid lines, left axis: the total margin (%) and each pick's margin in percentage points (its price-implied probability minus its de-vigged fair probability; the picks add up to the total). " +
     "Dashed lines, right axis: each pick's share of the total margin (%)." + (cfg.hasLine ? " Grey squares mark each change of the line, which changes what is being priced." : "") +
@@ -1889,17 +1892,17 @@ function drawMarginChart(detail, market, id, color) {
   }
   const first = rows[0];
   const last = rows[rows.length - 1];
-  summary.textContent = `Total margin ${first.total.toFixed(2)}% at open → ${last.total.toFixed(2)}% latest${cfg.hasLine ? lineText : ""} · ` +
+  summary.textContent = `Total margin ${fmtMargin(first.total)}% at open → ${fmtMargin(last.total)}% latest${cfg.hasLine ? lineText : ""} · ` +
     cfg.picks.map((p, i) => `${p.label(home, away)} share ${sh(first, i)} → ${sh(last, i)}`).join(" · ");
 
   const c = makeChart(`chart-margin-${id}`);
-  const leftFmt = { type: "custom", minMove: 0.01, formatter: (v) => Number(v).toFixed(2) };
-  const rightFmt = { type: "custom", minMove: 0.1, formatter: (v) => `${Number(v).toFixed(0)}%` };
+  const leftFmt = { type: "custom", minMove: 0.001, formatter: (v) => fmtMargin(v) };
+  const rightFmt = { type: "custom", minMove: 0.001, formatter: (v) => `${fmtMargin(v)}%` };
   const sTotal = lineOn(c, toSeriesData(rows, "total"), color || COLOR_LINE, { priceScaleId: "left", lineWidth: 3, priceFormat: leftFmt });
   c.priceScale("left").applyOptions({ visible: true });
   cfg.picks.forEach((p, i) => lineOn(c, toSeriesData(rows, `pp_${i}`), p.color, { priceScaleId: "left", priceFormat: leftFmt }));
   cfg.picks.forEach((p, i) => lineOn(c, toSeriesData(rows, `share_${i}`), p.color, { lineStyle: LINE_DASHED, priceFormat: rightFmt }));
-  const markers = [...cutoffMarkers(rows, "total", cutoffs, (v) => `${Number(v).toFixed(2)}%`), ...lineChangeMarkers(series, market)].sort((a, b) => a.time - b.time);
+  const markers = [...cutoffMarkers(rows, "total", cutoffs, (v) => `${fmtMargin(v)}%`), ...lineChangeMarkers(series, market)].sort((a, b) => a.time - b.time);
   try {
     sTotal.setMarkers(markers);
   } catch (err) {
@@ -1929,8 +1932,8 @@ function drawMarginChart(detail, market, id, color) {
   };
   const show = (row, label) => {
     readout.innerHTML = row
-      ? `<span class="dim">${label}</span> · Total margin <strong>${row.total.toFixed(2)}%</strong> · ` +
-        cfg.picks.map((p, i) => `<span style="color:${p.color}">${escapeHtml(p.label(home, away))}</span> ${row[`pp_${i}`].toFixed(2)} pp, share ${sh(row, i)}`).join(" · ")
+      ? `<span class="dim">${label}</span> · Total margin <strong>${fmtMargin(row.total)}%</strong> · ` +
+        cfg.picks.map((p, i) => `<span style="color:${p.color}">${escapeHtml(p.label(home, away))}</span> ${fmtMargin(row[`pp_${i}`])} pp, share ${sh(row, i)}`).join(" · ")
       : "";
   };
   show(last, "latest");
@@ -1961,8 +1964,8 @@ function drawMarginCompare(results) {
     const last = t[t.length - 1];
     const line = r.line ? `${r.line.first} → ${r.line.last} (${r.line.changes})` : "—";
     return `<tr><td data-label="Market" class="odds-book"><span class="dot" style="background:${v.color}"></span> ${v.name}</td>
-      <td data-label="Open" class="odds-num">${first.toFixed(2)}%</td><td data-label="Latest" class="odds-num">${last.toFixed(2)}% <span class="odds-edge dim">${last - first >= 0 ? "+" : "−"}${Math.abs(last - first).toFixed(2)}</span></td>
-      <td data-label="Range" class="odds-num">${Math.min(...t).toFixed(2)}–${Math.max(...t).toFixed(2)}%</td><td data-label="Line (changes)" class="odds-num">${line}</td></tr>`;
+      <td data-label="Open" class="odds-num">${fmtMargin(first)}%</td><td data-label="Latest" class="odds-num">${fmtMargin(last)}% <span class="odds-edge dim">${last - first >= 0 ? "+" : "−"}${fmtMargin(Math.abs(last - first))}</span></td>
+      <td data-label="Range" class="odds-num">${fmtMargin(Math.min(...t))}–${fmtMargin(Math.max(...t))}%</td><td data-label="Line (changes)" class="odds-num">${line}</td></tr>`;
   }).join("");
   document.getElementById("margin-compare-table").innerHTML =
     `<table class="odds-table margin-compare-table"><thead><tr><th>Market</th><th>Open</th><th>Latest</th><th>Range</th><th>Line (changes)</th></tr></thead><tbody>${body}</tbody></table>`;
