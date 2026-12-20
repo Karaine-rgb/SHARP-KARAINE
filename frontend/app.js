@@ -1042,9 +1042,20 @@ async function renderBriefPanel(matchupId) {
   const askBtn = document.getElementById("brief-ask");
   const status = document.getElementById("brief-status");
   document.getElementById("brief-answer").innerHTML = "";
+  const data = document.getElementById("brief-data");
+  data.open = false;
+  document.getElementById("brief-facts").textContent = "Loading…";
+  data.ontoggle = async () => {
+    if (!data.open) return;
+    try {
+      document.getElementById("brief-facts").textContent = (await api(`/brief/prompt?matchup_id=${matchupId}`)).facts;
+    } catch (err) {
+      document.getElementById("brief-facts").textContent = `Could not load: ${err.message}`;
+    }
+  };
   const ready = briefStatus && briefStatus.ai_ready;
   askBtn.disabled = !ready;
-  askBtn.title = ready ? "A research run: about 10 search credits, 2 AI requests, 1-2 minutes" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
+  askBtn.title = ready ? "A research run: about 12 search credits, 2 AI requests, 1-2 minutes" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
   const left = briefStatus && ready ? `Search credits left this month: ${briefStatus.tavily.remaining} · AI requests left today: ${briefStatus.groq.remaining}` : briefStatus ? "Ask AI is off: TAVILY_API_KEY and GROQ_API_KEY are not both set on the server." : "";
   status.textContent = left;
   copyBtn.onclick = async () => {

@@ -15,7 +15,7 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from app import ai_budget, bsd_extra, bsd_service, db, llm, web_search
+from app import ai_budget, bsd_extra, bsd_service, db, llm, local_media, team_research, web_search
 from app.ai_budget import AiError
 from app.config import settings
 from app.signals import ah_line_shift, favorite_strength, steam_moves
@@ -130,7 +130,28 @@ def _situation_lines(sit: dict | None, home: str, away: str) -> list[str]:
     return L
 
 
-def render_facts(pack: dict) -> str:
+def _research_form_lines(res: dict | None, home: str, away: str, compact: bool) -> list[str]:
+    """Last five games overall and last five at the relevant venue for each team, with opposition strength and how each game went."""
+    if not res or not res.get("form"):
+        return []
+    L = []
+    for side, name in (("home", home), ("away", away)):
+        f = (res["form"] or {}).get(side) or {}
+        ov, ve = f.get("overall") or [], f.get("venue") or []
+        if ov:
+            L.append(f"FORM {name}, last {len(ov)} games in all competitions, oldest first (opposition strength = BSD team rating today, a proxy): {team_research.form_summary(ov)}")
+            if not compact:
+                L.extend("  " + team_research.describe(e) for e in ov)
+        if ve:
+            L.append(f"FORM {name}, last {len(ve)} {'home' if side == 'home' else 'away'} games: {team_research.form_summary(ve)}")
+            if not compact:
+                seen = {(e["date"], e["opponent"]) for e in ov}
+                L.extend("  " + (f"{e['date']} {e['opponent']} {e['result']} {e['score']} (described above)" if (e["date"], e["opponent"]) in seen else team_research.describe(e)) for e in ve)
+    return L
+
+
+def render_facts(pack: dict, compact: bool = False) -> str:
+    """The match as text. `compact` keeps the form to one summary line per list and fewer absentees (used for a whole round, and when the text is too long)."""
     m, L = pack["match"], []
     home, away = m["home"], m["away"]
     L.append(f"MATCH: {home} (home) vs {away} (away) | {m['league'] or 'league unknown'} | kickoff {m['kickoff'].strftime('%Y-%m-%d %H:%M')} UTC ({_hours(m['kickoff'])})")
@@ -179,9 +200,14 @@ def render_facts(pack: dict) -> str:
             L.append(f"SCHEDULE ALERT: {a['text']}" + (f" ({a['old']} -> {a['new']})" if a["kind"] == "kickoff" else ""))
         ctx = v.get("context")
         if ctx:
-            for line in (_form_line(home, ctx.get("form_home")), _form_line(away, ctx.get("form_away"))):
-                if line:
-                    L.append("FORM " + line)
+            research = ctx.get("research")
+            lines = _research_form_lines(research, home, away, compact)
+            if lines:
+                L.extend(lines)
+            else:                                                       # no per-game research stored: the short form summary
+                for line in (_form_line(home, ctx.get("form_home")), _form_line(away, ctx.get("form_away"))):
+                    if line:
+                        L.append("FORM " + line)
             L.extend(_situation_lines(ctx.get("situation"), home, away))
             h = ctx.get("h2h")
             if h:
@@ -190,9 +216,14 @@ def render_facts(pack: dict) -> str:
                          + ("; recent: " + "; ".join(f"{r['date']} {r['home']} {r['score']}" for r in h["recent"][:3]) if h["recent"] else ""))
     n = pack["news"]
     if n and n.get("linked"):
+        squads = (((pack["views"] or {}).get("context") or {}).get("research") or {}).get("squads") or {}
         for side, name in (("home", home), ("away", away)):
             out = n["absences"][side]
-            if out:
+            rows = team_research.absentee_rows(out, squads.get(side) or []) if out else []
+            if rows and any("apps" in r for r in rows):
+                L.append(f"OUT/DOUBTFUL for {name}, most important first (season stats from BSD; share = of the team's minutes / goals + assists):")
+                L.extend("  " + team_research.describe_absentee(r) for r in rows[: (3 if compact else 6)])
+            elif out:
                 L.append(f"OUT/DOUBTFUL for {name} (BSD squad data, club's current list): " + "; ".join(
                     f"{a['name']} ({a['availability']}{', ' + a['injury_type'] if a['injury_type'] else ''}{', back about ' + a['expected_return'] if a['expected_return'] else ''})"
                     for a in out))
@@ -205,30 +236,37 @@ def render_facts(pack: dict) -> str:
     return "\n".join(L)
 
 
-TASK = """Task: explain what makes this game hard (or easier) to bet on. Cover, with a source and date for anything taken from the web:
-1. What the price is reflecting: team strength, home advantage, and anything else visible (for example a team in poor form overall that is hard to beat at home).
-2. Recent form overall and at home / away; goals scored and conceded.
-3. Injuries, suspensions and the likely lineup; rotation risk (fixture congestion, cup ties), stakes and motivation, manager changes.
-4. Venue, weather, pitch, travel and referee if they matter.
-5. Where the data above disagrees with itself or with the news (for example the market views split, or a predicted lineup missing key players).
-6. What is still uncertain.
+TASK = """Task: build a research file on this match, team by team, then say what makes it hard (or easier) to bet on. The numbers in the data above are reliable: build on them, do not redo them, and check them against what you find.
+For EACH team (home side first):
+1. TEAM NEWS from the club's own national and local media (outlet and date for every item): confirmed and doubtful absentees with reason and expected return, suspensions, returning players, the probable XI, and what the manager said at the press conference.
+2. FORM: the last 5 results in all competitions and the last 5 at home (home side) or away (visitors). For each game say how it was won or lost, how strong the opponent was (the data labels opponents stronger / similar / weaker by BSD rating; correct it if you know better) and whether refereeing decisions shaped it - red cards, penalties given or refused, VAR reviews, disallowed goals. The data lists those events; check the match reports for controversy. Say whether the results flatter the team or hurt it.
+3. KEY ABSENTEES: for each important player who is out, how key he has been this season (the data gives minutes, goals + assists and ratings, with his share of the team's), who replaces him and how big the drop-off is.
+4. MOTIVATION: league position and what is at stake (title, Europe, relegation, cup), derby or rivalry, a recent manager change or pressure on the manager.
+5. ROTATION RISK: fixture congestion around this game (the schedule is in the data), cup or European games, the manager's habits, whether key players are being rested or managed.
+Then for the match: head-to-head context, conditions (weather, pitch, referee tendencies), where the market views disagree, and what is still uncertain.
 (In my own small test of 58 matches Pinnacle's price followed team strength plus home advantage, and recent form added nothing detectable, so treat any claim that the price "reflects form" with caution unless you find evidence.)
-Rules: keep three things apart - "from the data above", "from the web (source + date)" and "my inference". Do not invent facts or statistics; if you cannot find something, say so. Give no pick and no certainty: this is for understanding the situation."""
+Rules: keep three things apart - "from the data above", "from the web (outlet + date)" and "my inference". Do not invent facts or statistics; if you cannot find something, say so. Give no pick and no certainty: this is for understanding the situation."""
 
 
-def gemini_prompt(facts: str) -> str:
+def media_guide(pack: dict) -> str:
+    return local_media.prompt_guide(pack["match"]["league"], pack["match"]["home"], pack["match"]["away"])
+
+
+def gemini_prompt(facts: str, guide: str = "") -> str:
     return ("I am judging how hard a football match is to bet on. Below is data from my own tracking tool (Pinnacle prices, other market views, "
-            "team news, form). Use it, and use web search for anything newer or missing.\n\n" + facts + "\n\n" + TASK)
+            "team news, the last five games of each side in detail, how key the absentees are, form, schedule). Use it, and use web search for anything newer or missing.\n"
+            + (guide + "\n" if guide else "") + "\n" + facts + "\n\n" + TASK)
 
 
-def round_prompt(blocks: list[str], label: str | None) -> str:
+def round_prompt(blocks: list[str], label: str | None, guide: str = "") -> str:
     body = "\n\n".join(f"--- MATCH {i} ---\n{b}" for i, b in enumerate(blocks, 1))
     return (f"I am judging a round of football matches ({label or 'current round'}), {len(blocks)} in all. Below is data from my own tracking tool for each match "
-            "(Pinnacle prices, other market views, team news, form). Use it, and use web search for anything newer or missing.\n\n" + body +
-            "\n\nTask: for EACH match give a short entry (about 100 words): a difficulty rating (low / medium / high) and the main reasons, covering what the price is "
-            "reflecting (strength, home advantage, venue form), injuries and likely lineup, rotation/stakes/motivation, anything in the data that disagrees with the news, "
-            "and what is uncertain. Then list the matches from hardest to easiest to read. Cite a source and date for anything from the web. "
-            "Keep three things apart: from the data above, from the web, and your inference. Do not invent facts; say when you cannot find something. Give no picks and no certainty.")
+            "(Pinnacle prices, other market views, team news, a summary of each side's last five games, how key the absentees are, schedule). Use it, and use web search for anything newer or missing.\n"
+            "For each club, get the news from its own country's national and local media in the local language (name the outlet and date), not only English-language sources.\n\n" + body +
+            "\n\nTask: for EACH match give a short entry (about 150 words) with a difficulty rating (low / medium / high) and the main reasons, covering for each team: team news from local media, "
+            "form (how the last results were won or lost, against what opposition, any red cards / penalties / VAR decisions that shaped them), key absentees and how key they have been this season, "
+            "motivation and stakes, and rotation risk; plus what the price may be missing and what is uncertain. Then list the matches from hardest to easiest to read. "
+            "Cite an outlet and date for anything from the web. Keep three things apart: from the data above, from the web, and your inference. Do not invent facts; say when you cannot find something. Give no picks and no certainty.")
 
 
 # ------------------------------------------------------------------------------------------ Ask AI
@@ -243,7 +281,9 @@ MAX_DOCS = 14
 MAX_READ = 6
 FOLLOWUPS = 3
 READER_CHARS = 13000
-SYNTH_CHARS = 13000
+SYNTH_CHARS = 14000
+FACTS_CAP = 8500          # the tool's own data in the final prompt; longer text is re-rendered compactly
+NOTES_CAP = 3200
 UNREADABLE = ("youtube.com", "youtu.be", "/video/", "/videos/", "/watch", "facebook.com", "instagram.com", "tiktok.com")
 
 
@@ -252,15 +292,25 @@ def preferred_domains() -> list[str]:
 
 
 def search_plan(pack: dict) -> list[dict]:
+    """Six searches: an English preview, each club's news in its own country's language and media (Tavily's country + language boost, and a
+    search limited to that country's national outlets), and one on stakes / form / rotation."""
     m = pack["match"]
     h, a, lg = m["home"], m["away"], (m["league"] or "").split(" - ")[-1]
-    return [
-        {"q": f"{h} vs {a} preview predicted lineup injuries {lg}".strip(), "topic": "news", "time_range": "week"},
-        {"q": f"{h} team news injuries suspensions manager press conference", "topic": "news", "time_range": "week"},
-        {"q": f"{a} team news injuries suspensions manager press conference", "topic": "news", "time_range": "week"},
-        {"q": f"{h} vs {a} stakes standings rotation fixture congestion form", "topic": "news", "time_range": "month"},
-        {"q": f"{h} {a} team news predicted lineups injuries", "topic": "news", "time_range": "week", "preferred": True},
-    ]
+    media = local_media.media_for(m["league"])
+    plan = [{"q": f"{h} vs {a} preview predicted lineup injuries {lg}".strip(), "topic": "news", "time_range": "week"}]
+    for team in (h, a):
+        q = local_media.local_queries(team, media)
+        if media and q["local"]:
+            plan.append({"q": q["local"], "topic": "general", "time_range": "week", "country": media["tavily"], "language": media["lang"]})
+            plan.append({"q": q["local"], "topic": "news", "time_range": "week", "domains": media["outlets"]})
+        elif media:                                             # an English-language country: its national outlets
+            plan.append({"q": q["english"], "topic": "news", "time_range": "week", "domains": media["outlets"]})
+            plan.append({"q": q["english"], "topic": "news", "time_range": "week"})
+        else:
+            plan.append({"q": q["english"], "topic": "news", "time_range": "week"})
+            plan.append({"q": f"{team} {h if team == a else a} team news predicted lineups", "topic": "news", "time_range": "week", "domains": preferred_domains()})
+    plan.append({"q": f"{h} vs {a} stakes standings rotation fixture congestion form", "topic": "news", "time_range": "month"})
+    return plan
 
 
 def _domain(url: str) -> str:
@@ -299,6 +349,7 @@ READER_SYSTEM = ("You read football news excerpts for someone assessing an upcom
                  "If a document gives a predicted or confirmed XI, copy ALL eleven names in position order with the formation, the date and whether it is predicted or confirmed. Cover: confirmed and doubtful absentees with names, reason and return date; suspensions; "
                  "predicted or confirmed lineups and formation; manager comments; league position, points, stakes (title, Europe, relegation, cup); rotation hints; "
                  "fixture congestion and travel; weather, pitch, referee; anything that contradicts something else. Quote names and numbers exactly. "
+                 "Many documents are national or local media in Spanish, Italian, German, French, Dutch, Portuguese, Turkish and other languages: read them in their language and write the notes in English, keeping player names as written, and say which outlet it is when it is a local one. "
                  "Ignore items about other matches. An article about an EARLIER game (a different opponent) says nothing about availability for this one unless it states "
                  "that the player is still out or doubtful - if you use such an article, say it is about an earlier game. Note the document's date when it matters.\n"
                  "The tool already holds the league table, form, rest days, weather, referee, market prices and a squad injury list, so do not search for those. "
@@ -307,21 +358,25 @@ READER_SYSTEM = ("You read football news excerpts for someone assessing an upcom
                  "Keep the notes to at most 25 bullets.\n"
                  "Reply in exactly this form, FOLLOWUPS first:\nFOLLOWUPS:\n- search query\n- search query\nNOTES:\n- ...\n- ...")
 
-SYNTH_SYSTEM = ("You are a careful football analyst helping someone understand a match before betting. You receive FACTS from their tracking tool (they can already see "
-                "these on screen), NOTES taken from articles, and SOURCES with dates. Write the brief they would otherwise have to research themselves.\n"
-                "Do NOT repeat the FACTS table; mention a fact only to contrast it with the web or to explain something. Put the NEW information first: "
-                "who is actually out or doubtful (names), the likely XI, what the managers said, what each side plays for (table, stakes), rotation and fixture congestion, "
-                "weather / pitch / referee, and anything that the tool's data does not capture.\n"
-                "Structure: **Team news** (each side); **Likely XI and tactics**; **Stakes and schedule**; **Conditions** (weather, pitch, referee, travel); "
-                "**What the price may be missing or already include**; **Red flags / what makes it hard**; **Still unknown**.\n"
-                "Rules: use ONLY the FACTS, NOTES and SOURCES. Cite every web claim as [n]. If something is not covered write 'not found'. Flag items older than a week. "
+SYNTH_SYSTEM = ("You are a careful football analyst helping someone understand a match before betting. You receive FACTS from their tracking tool, NOTES taken from articles "
+                "(some from each club's own national media, in other languages) and SOURCES with dates. Write the research file they would otherwise have to compile themselves.\n"
+                "The FACTS already hold, with exact numbers, each team's last five games (how each was won or lost, opposition strength, red cards, penalties, VAR), the last five at the "
+                "relevant venue, and each absentee's season minutes, goals + assists and rating: USE those numbers, do not recompute them, and add the web context to them "
+                "(for example whether a red card or a penalty in one of those games was controversial, or why a result happened). Do not repeat a fact without adding something.\n"
+                "Structure - for EACH team (home first) these five parts, one short paragraph or a few bullets each:\n"
+                "**Team news** (from the notes; name the local outlet when there is one); **Form** (the last five, and home/away; how they were won or lost, against what opposition, any refereeing influence; do the results flatter or hurt them); "
+                "**Key absentees** (who, and how key this season, using the FACTS numbers; who replaces him); **Motivation** (position, stakes, derby, manager pressure); **Rotation risk** (congestion, cup / European games, resting).\n"
+                "Then for the match: **Likely XIs**; **Conditions** (weather, pitch, referee); **What the price may be missing or already include**; **Red flags / what makes it hard**; **Still unknown**.\n"
+                "Rules: use ONLY the FACTS, NOTES and SOURCES. Cite every web claim as [n]; FACTS need no citation. If something is not covered write 'not found'. Flag items older than a week. "
                 "Each note starts with the team it concerns: keep every fact under that team and never move a player to the other side. "
                 "For the likely XI copy a full XI from the notes if they have one (say predicted or confirmed and the date); never write placeholders like [-]: if the notes have no XI, write 'not found'. "
-                "Never invent names, quotes, statistics or lineups. Do not add tactical or stakes commentary (pressing, width, 'a win would move them to...') that no source or fact "
-                "states; if you infer something, label it (inference) and keep inferences few. Do not judge whether the price is right or wrong. "
-                "No pick, no tip, no confidence level. In the tool owner's own small test (58 matches) Pinnacle's price followed "
+                "Never invent names, quotes, statistics or lineups. Season statistics (minutes, goals, assists, ratings, shares) may ONLY be copied from the FACTS lines under OUT/DOUBTFUL; never estimate or recall them. "
+                "Do not add a player's position, first name, age or nationality unless the NOTES or FACTS give it. Do not call a match a derby or a rivalry unless the FACTS say 'local derby' or a source says so. "
+                "When a number from the web conflicts with the FACTS (league position, points), use the FACTS and say they differ. "
+                "Do not add tactical or stakes commentary that no source or fact states; if you infer something, label it (inference) and keep inferences few. "
+                "Do not judge whether the price is right or wrong. No pick, no tip, no confidence level. In the tool owner's own small test (58 matches) Pinnacle's price followed "
                 "team strength plus home advantage and recent form added nothing detectable, so do not claim the price 'reflects form' without evidence. "
-                "Be specific and complete: about 450 words.")
+                "Be specific and complete: about 700 words.")
 
 
 def parse_reader(text: str) -> tuple[str, list[str]]:
@@ -369,12 +424,33 @@ def reader_message(pack: dict, docs: list[dict], max_chars: int) -> str:
 
 
 def synth_message(facts: str, notes: str, docs: list[dict], followup_docs: list[dict], max_chars: int) -> str:
-    sources = "\n".join(f"[{d['n']}] {d['title'][:110]} ({d['published'] or 'date unknown'}) {_domain(d['url'])}" for d in docs)
-    extra = "\n\n".join(f"[{d['n']}] {d['title'][:110]} ({d['published'] or 'date unknown'})\n{d['content'][:500]}" for d in followup_docs)
+    """Facts, notes, follow-up results and sources, each within its own share so that a long fact sheet cannot crowd out the notes."""
+    sources = "\n".join(f"[{d['n']}] {d['title'][:100]} ({d['published'] or 'date unknown'}) {_domain(d['url'])}" for d in docs)[:1500]
+    extra = "\n\n".join(f"[{d['n']}] {d['title'][:100]} ({d['published'] or 'date unknown'})\n{d['content'][:450]}" for d in followup_docs)[:1500]
     tail = f"\n\nSOURCES:\n{sources}\n\nQuestion: What makes this game hard to bet on, and what do I need to know that the tool does not show?"
-    body = f"FACTS:\n{facts}\n\nNOTES FROM ARTICLES:\n{notes or '(none)'}" + (f"\n\nFOLLOW-UP SEARCH RESULTS:\n{extra}" if extra else "")
-    room = max_chars - len(tail)
-    return body[:room] + tail
+    room = max_chars - len(tail) - (len(extra) + 40 if extra else 0)
+    notes_cap = min(NOTES_CAP, max(500, room - FACTS_CAP - 60))
+    facts_cap = max(1000, room - min(len(notes or "(none)"), notes_cap) - 60)
+    no_stats = "" if "most important first" in facts else ("\nNOTE: the FACTS contain NO season statistics for any absentee (minutes, goals, assists, ratings). "
+                                                         "Do not state any such numbers; for each absentee write only what the NOTES say and add 'no season stats available'.")
+    body = f"FACTS:\n{facts[:facts_cap]}{no_stats}\n\nNOTES FROM ARTICLES:\n{(notes or '(none)')[:notes_cap]}" + (f"\n\nFOLLOW-UP SEARCH RESULTS:\n{extra}" if extra else "")
+    return body[:max_chars - len(tail)] + tail
+
+
+def unsupported_stats(answer: str, facts: str) -> list[str]:
+    """Season statistics quoted in the answer that appear nowhere in the facts (the model once invented minutes and ratings for absentees).
+    Checks 'NNNN min' and 'rating N.N' patterns; returns what could not be found."""
+    norm = lambda t: re.sub(r"[\s,\u202f\u00a0]", "", t)
+    f = norm(facts)
+    bad = []
+    for m in re.finditer(r"(\d[\d\s,\u202f\u00a0]{2,6})\s*min\b", answer):
+        n = norm(m.group(1))
+        if len(n) >= 3 and n not in f:
+            bad.append(f"{m.group(1).strip()} min")
+    for m in re.finditer(r"rating\s*(?:of\s*)?(\d\.\d{1,2})", answer, flags=re.I):
+        if m.group(1) not in facts:
+            bad.append(f"rating {m.group(1)}")
+    return sorted(set(bad))
 
 
 def clean_answer(text: str) -> str:
@@ -440,7 +516,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
     if _lock.locked():
         raise AiError("an AI question is already running; wait for it to finish")
     async with _lock:
-        await web_search.ledger.check(10)            # refuse before spending anything if either allowance is short
+        await web_search.ledger.check(12)            # refuse before spending anything if either allowance is short
         await llm.ledger.check(2)
         progress("Gathering this tool's data about the match")
         try:                                         # weather, table, rest days: refresh if older than 3 hours (a few BSD requests)
@@ -451,9 +527,19 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
                 await bsd_extra.fetch_situation(matchup_id)
         except Exception as exc:                     # BSD off, not linked or a hiccup: the run goes on without it
             logger.info("situation not refreshed for %s: %s", matchup_id, exc)
+        try:                                         # the absence list (and so each absentee's season importance): refresh if older than 3 hours (3 BSD requests)
+            lk = await db.fetchrow("select news_checked_at from bsd_event_links where matchup_id = $1", matchup_id)
+            if lk and (lk["news_checked_at"] is None or (datetime.now(timezone.utc) - lk["news_checked_at"]).total_seconds() > 3 * 3600):
+                progress("Refreshing the team news")
+                await bsd_service.refresh_news(matchup_id)
+        except Exception as exc:
+            logger.info("team news not refreshed for %s: %s", matchup_id, exc)
         pack = await build_pack(matchup_id)
         facts = render_facts(pack)
-        pref = preferred_domains()
+        if len(facts) > FACTS_CAP:                   # keep the notes and sources from being crowded out: the compact form of the facts
+            facts = render_facts(pack, compact=True)
+        media = local_media.media_for(pack["match"]["league"])
+        pref = preferred_domains() + (media["outlets"] if media else [])
         plan = search_plan(pack)
 
         docs: dict[str, dict] = {}
@@ -472,7 +558,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         for q in plan:
             try:
                 found = await web_search.client.search(q["q"], topic=q["topic"], time_range=q["time_range"], max_results=4,
-                                                       include_domains=pref if q.get("preferred") else None)
+                                                       include_domains=q.get("domains"), country=q.get("country"), language=q.get("language"))
             except AiError as exc:
                 errors.append(str(exc))
                 if any(w in str(exc) for w in ("rejected the key", "cap of", "limit is reached")):
@@ -521,10 +607,13 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
                     follow_docs += add(found)
             step_name[0] = "Writing the brief"
             progress(step_name[0])
-            out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=2200, temperature=0.2, reasoning=settings.groq_reasoning)
+            out = await _chat(SYNTH_SYSTEM, synth_message(facts, notes, list(docs.values()), follow_docs, SYNTH_CHARS), max_tokens=2000, temperature=0.2, reasoning=settings.groq_reasoning)
         finally:
             llm.client.on_wait = None
         answer = clean_answer(out["text"])
+        fake = unsupported_stats(answer, facts)
+        if fake:
+            warnings.append("the answer quotes season statistics that this tool did not supply (" + ", ".join(fake[:6]) + "); treat those figures as unreliable")
         cited = _cited(answer)
         sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
                    for d in docs.values()]

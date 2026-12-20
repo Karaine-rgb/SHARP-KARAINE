@@ -254,11 +254,25 @@ def doc(n, url, title="Liverpool vs Tottenham preview", published="2026-12-18", 
     return {"n": n, "url": url, "title": title, "published": published, "content": content, "page": None}
 
 
-def test_search_plan_has_one_preferred_sites_query():
+def test_search_plan_for_an_english_league_uses_the_national_outlets():
     plan = match_brief.search_plan(fake_pack())
-    assert len(plan) == 5 and sum(1 for q in plan if q.get("preferred")) == 1
-    assert all("Liverpool" in q["q"] or "Tottenham" in q["q"] for q in plan) and "Premier League" in plan[0]["q"]
+    assert len(plan) == 6 and all("Liverpool" in q["q"] or "Tottenham" in q["q"] for q in plan) and "Premier League" in plan[0]["q"]
+    assert sum(1 for q in plan if q.get("domains")) == 2 and "skysports.com" in plan[1]["domains"] and not any(q.get("country") for q in plan)
     assert match_brief.preferred_domains()[0] == "sportsmole.co.uk" and "skysports.com" in match_brief.preferred_domains()
+
+
+def test_search_plan_for_a_spanish_league_searches_each_club_in_spanish():
+    pack = fake_pack()
+    pack["match"] = {**pack["match"], "home": "Sevilla", "away": "Real Racing Club", "league": "Spain - La Liga"}
+    plan = match_brief.search_plan(pack)
+    local = [q for q in plan if q.get("country")]
+    assert len(plan) == 6 and [q["country"] for q in local] == ["spain", "spain"] and [q["language"] for q in local] == ["es", "es"] and all(q["topic"] == "general" for q in local)
+    assert "Sevilla bajas lesionados" in local[0]["q"] and "Real Racing Club bajas" in local[1]["q"]
+    outlets = [q for q in plan if q.get("domains")]
+    assert len(outlets) == 2 and "marca.com" in outlets[0]["domains"] and "alineación probable" in outlets[0]["q"]
+    pack["match"]["league"] = "Atlantis - Premier"                                         # an unknown country: English, generic preferred sites
+    unknown = match_brief.search_plan(pack)
+    assert not any(q.get("country") for q in unknown) and any(q.get("domains") == match_brief.preferred_domains() for q in unknown)
 
 
 def test_rank_for_reading_prefers_good_pages_and_skips_video():
@@ -317,7 +331,7 @@ class FakeDB:
             return {"created_at": NOW, "id": 11}
         if "from ai_briefs" in q:
             return {"created_at": NOW, "model": "m", "answer": "A", "sources": json.dumps([{"n": 1}]), "usage": "{}", "notes": "n"} if self.inserted else None
-        if "from bsd_context" in q:
+        if "from bsd_context" in q or "from bsd_event_links" in q:
             return None
         raise AssertionError(q)
 
@@ -370,10 +384,10 @@ def wired(monkeypatch):
 async def test_run_ask_searches_reads_pages_takes_notes_follows_up_and_writes(wired):
     steps = []
     out = await match_brief.run_ask(7, lambda step, detail="": steps.append(step))
-    # searches: 5 planned + 2 follow-ups from the reader's notes; the preferred-sites query carries include_domains
+    # searches: 6 planned + 2 follow-ups from the reader's notes; the national-outlet queries carry include_domains
     qs = wired["searches"]
-    assert len(qs) == 7 and sum(1 for b in qs if "include_domains" in b) == 1 and "skysports.com" in qs[4]["include_domains"] and "exclude_domains" in qs[0]
-    assert [b["query"] for b in qs[5:]] == ["Van Dijk knee injury update", "Tottenham predicted lineup Vicario"]
+    assert len(qs) == 8 and sum(1 for b in qs if "include_domains" in b) == 2 and "skysports.com" in qs[1]["include_domains"] and "exclude_domains" in qs[0]
+    assert [b["query"] for b in qs[6:]] == ["Van Dijk knee injury update", "Tottenham predicted lineup Vicario"]
     # pages: at most 6 read, with the match question as the focus
     ex = wired["extract"]
     assert 1 <= len(ex["urls"]) <= 6 and "injuries" in ex["query"] and "Liverpool Tottenham" in ex["query"]
@@ -383,14 +397,14 @@ async def test_run_ask_searches_reads_pages_takes_notes_follows_up_and_writes(wi
     assert "FULL TEXT of https://" in reader["messages"][1]["content"] and reader["messages"][0]["content"].startswith("You read football news excerpts")
     wmsg = writer["messages"][1]["content"]
     assert "FACTS:\nMATCH: Liverpool (home)" in wmsg and "Van Dijk doubtful with a knee problem [1]" in wmsg and "SOURCES:\n[1] " in wmsg and "FOLLOW-UP SEARCH RESULTS" in wmsg
-    assert writer["max_completion_tokens"] == 2200 and writer["reasoning_effort"] == "medium" and reader["max_completion_tokens"] == 1700 and reader["reasoning_effort"] == "low" and "Do NOT repeat the FACTS" in writer["messages"][0]["content"]
+    assert writer["max_completion_tokens"] == 2000 and writer["reasoning_effort"] == "medium" and reader["max_completion_tokens"] == 1700 and reader["reasoning_effort"] == "low" and "do not recompute them" in writer["messages"][0]["content"]
     # answer: citations normalised, sources flagged
     assert out["answer"] == "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]" and out["notes"].startswith("- Van Dijk doubtful")
     cited = {s["n"] for s in out["sources"] if s["cited"]}
     assert cited == {1, 2} and any(s["read_in_full"] for s in out["sources"]) and all("junk" not in s["url"] for s in out["sources"])
     assert len({s["url"] for s in out["sources"]}) == len(out["sources"]) <= match_brief.MAX_DOCS
     # budgets and storage
-    assert (await wired["tl"].snapshot())["used"] == out["searches_used"] == 7 + 2 and (await wired["gl"].snapshot())["used"] == 2
+    assert (await wired["tl"].snapshot())["used"] == out["searches_used"] == 8 + 2 and (await wired["gl"].snapshot())["used"] == 2
     assert (await wired["tokens"].snapshot())["used"] == 3000
     row = wired["db"].inserted[0]
     assert row[1] == "openai/gpt-oss-120b" and row[6].startswith("- Van Dijk") and json.loads(row[4])[0].startswith("Liverpool vs Tottenham preview")
@@ -417,7 +431,7 @@ async def test_run_ask_survives_a_failed_page_read_and_a_reader_without_followup
     wired["groq"]._transport = httpx.MockTransport(reader_then_writer)
     out = await match_brief.run_ask(7)
     assert out["pages_read"] == 0 and out["followups"] == [] and any("500" in e for e in out["search_errors"]) and out["answer"].endswith("[2]")
-    assert len(wired["searches"]) == 5                                                  # no follow-up searches
+    assert len(wired["searches"]) == 6                                                  # no follow-up searches
 
 
 @pytest.mark.asyncio
@@ -598,3 +612,44 @@ async def test_only_the_latest_answer_per_match_is_kept(wired, monkeypatch):
     monkeypatch.setattr(wired["db"], "execute", boom)
     out = await match_brief.run_ask(7)
     assert out["stored"] is True and out["answer"]                         # the new answer is saved even if cleaning up older ones failed
+
+
+@pytest.mark.asyncio
+async def test_a_run_warns_when_the_answer_quotes_stats_the_tool_never_supplied(wired):
+    def handler(req):
+        wired["chats"].append(json.loads(req.content))
+        text = READER_REPLY if len(wired["chats"]) == 1 else "**Key absentees**\n- Unai Egiluz: 1 200 min this season, rating 6.5 [1]"
+        return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}}], "usage": {"total_tokens": 900}})
+    wired["groq"]._transport = httpx.MockTransport(handler)
+    out = await match_brief.run_ask(7)
+    assert len(out["warnings"]) == 1 and "1 200 min, rating 6.5" in out["warnings"][0] and "unreliable" in out["warnings"][0]
+    assert "contain NO season statistics for any absentee" in wired["chats"][1]["messages"][1]["content"]       # the model had been told there were none
+
+
+@pytest.mark.asyncio
+async def test_stale_team_news_is_refreshed_before_the_facts_are_built(wired, monkeypatch):
+    calls = []
+
+    async def row(query, *p):
+        q = " ".join(query.split())
+        if "from bsd_event_links" in q:
+            return {"news_checked_at": NOW - timedelta(hours=5)}
+        return await orig(query, *p)
+
+    async def refresh(mid):
+        calls.append(mid)
+        return {}
+    orig = wired["db"].fetchrow
+    monkeypatch.setattr(wired["db"], "fetchrow", row)
+    monkeypatch.setattr(match_brief.bsd_service, "refresh_news", refresh)
+    steps = []
+    await match_brief.run_ask(7, lambda step, detail="": steps.append(step))
+    assert calls == [7] and "Refreshing the team news" in steps
+    calls.clear()
+
+    async def fresh(query, *p):
+        q = " ".join(query.split())
+        return {"news_checked_at": NOW - timedelta(minutes=30)} if "from bsd_event_links" in q else await orig(query, *p)
+    monkeypatch.setattr(wired["db"], "fetchrow", fresh)
+    await match_brief.run_ask(7)
+    assert calls == []                                                           # recent news is not fetched again

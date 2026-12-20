@@ -13,7 +13,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from app import bsd_client as _bsd
-from app import bsd_events, bsd_odds, bsd_views, db
+from app import bsd_events, bsd_odds, bsd_views, db, team_research
 from app.bsd_budget import BudgetExceeded
 from app.bsd_client import BsdClient, BsdError
 from app.bsd_service import _PIN, _pin_json, _upcoming_links
@@ -130,7 +130,12 @@ async def fetch_context(matchup_id: int) -> dict:
         situation = bool((await fetch_situation(matchup_id))["situation"])
     except (BsdError, LookupError) as exc:
         logger.info("situation skipped for %s: %s", matchup_id, exc)
-    return {"requests_used": b.used_today - before, "h2h": h2h is not None, "form_home": forms[0] is not None, "form_away": forms[1] is not None, "situation": situation}
+    research = False
+    try:
+        research = bool((await fetch_research(matchup_id))["research"])
+    except (BsdError, LookupError) as exc:
+        logger.info("research skipped for %s: %s", matchup_id, exc)
+    return {"requests_used": b.used_today - before, "h2h": h2h is not None, "form_home": forms[0] is not None, "form_away": forms[1] is not None, "situation": situation, "research": research}
 
 
 _standings_cache: dict[int, tuple[datetime, dict]] = {}
@@ -195,6 +200,133 @@ async def fetch_situation(matchup_id: int) -> dict:
     return {"requests_used": b.used_today - before, "situation": sit}
 
 
+# --------------------------------------------------------------------------------------------- research: form in depth, absentee importance
+_rating_cache: dict[int, tuple[datetime, dict]] = {}
+_league_rating_at: dict[int, datetime] = {}
+RATING_TTL = timedelta(hours=24)
+MAX_NEW_INCIDENTS = 24          # finished games never change, so each is read once and kept; this caps one call's cost
+MAX_TEAM_RATING_LOOKUPS = 8
+
+
+def _rating_item(x: dict) -> dict:
+    return {"rank_in_league": x.get("rank_in_league"), "league_teams": x.get("league_teams"), "global_rating": x.get("global_rating"), "rating": x.get("rating")}
+
+
+async def _ratings_for(c, team_ids: set[int], league_id) -> dict[int, dict]:
+    """BSD's current strength rating of each team: the league list covers same-league opponents in one request, cup / European
+    opponents are looked up one by one (capped)."""
+    now = datetime.now(timezone.utc)
+
+    def known():
+        return {t: v for t, (at, v) in _rating_cache.items() if now - at < RATING_TTL and t in team_ids}
+    if league_id is not None and not (league_id in _league_rating_at and now - _league_rating_at[league_id] < RATING_TTL):
+        try:
+            for x in await c.ratings(league_id=league_id):
+                tid = (x.get("team") or {}).get("id")
+                if tid is not None:
+                    _rating_cache[tid] = (now, _rating_item(x))
+            _league_rating_at[league_id] = now
+        except BsdError as exc:
+            logger.info("league ratings unavailable: %s", exc)
+    missing = [t for t in team_ids if t not in known()]
+    for tid in missing[:MAX_TEAM_RATING_LOOKUPS]:
+        try:
+            rows = await c.ratings(team_id=tid)
+        except BsdError:
+            continue
+        if rows:
+            _rating_cache[tid] = (now, _rating_item(rows[0]))
+    return known()
+
+
+async def _incidents_for(c, event_ids: list[int]) -> dict[int, dict]:
+    """Compact incident summaries of finished games, from the cache table or read once (never more than MAX_NEW_INCIDENTS a call)."""
+    out: dict[int, dict] = {}
+    if not event_ids:
+        return out
+    for r in await db.fetch("select event_id, data from bsd_incidents where event_id = any($1::bigint[])", event_ids):
+        out[r["event_id"]] = _loads(r["data"])
+    new = 0
+    for eid in event_ids:
+        if eid in out or new >= MAX_NEW_INCIDENTS:
+            continue
+        try:
+            raw = await c.event_incidents(eid)
+        except BsdError as exc:
+            logger.info("incidents unavailable for %s: %s", eid, exc)
+            continue
+        new += 1
+        comp = team_research.compact_incidents(raw)
+        out[eid] = comp
+        await db.execute("insert into bsd_incidents (event_id, data) values ($1, $2) on conflict (event_id) do nothing", eid, json.dumps(comp))
+    if new:
+        await db.execute("delete from bsd_incidents where fetched_at < now() - interval '150 days'")
+    return out
+
+
+async def fetch_research(matchup_id: int) -> dict:
+    """For both teams: the last five games in all competitions and the last five at the relevant venue, each with the opponent's strength
+    and what happened (goals, cards, penalties, VAR), plus the season stats of the whole squad (to judge how key an absentee is).
+    About 2 fixture lists, up to ~20 match incident lists (kept for good), a few ratings and 2 squad-stats requests."""
+    row = await db.fetchrow(
+        """select l.event_id, l.home_team_id, l.away_team_id, m.start_time from bsd_event_links l join matchups m on m.id = l.matchup_id
+           where l.matchup_id = $1""", matchup_id)
+    if row is None:
+        raise LookupError("link the match to a BSD event first")
+    c = _client()
+    b = c.budget
+    before = b.used_today
+    ko = row["start_time"]
+    raw = await c.event(row["event_id"]) or {}
+    main_lid, season_id = raw.get("league_id"), raw.get("season_id")
+    d0, d1 = (ko - timedelta(days=130)).date().isoformat(), ko.date().isoformat()
+    teams = {"home": row["home_team_id"], "away": row["away_team_id"]}
+    games, picks = {}, {}
+    for side, tid in teams.items():
+        fx = []
+        if tid:
+            try:
+                fx = await c.team_fixtures(tid, d0, d1, limit=60)
+            except BsdError as exc:
+                logger.info("fixtures unavailable for %s: %s", tid, exc)
+        g = team_research.finished_before(fx, tid, ko)
+        games[side] = g
+        picks[side] = {"overall": g[-5:], "venue": [x for x in g if (x.get("home_team_id") == tid) == (side == "home")][-5:]}
+    wanted = {f["id"]: f for side in picks for part in picks[side].values() for f in part if f.get("id") is not None}
+    incidents = await _incidents_for(c, list(wanted))
+    opp_ids = {(f.get("away_team_id") if f.get("home_team_id") == teams[side] else f.get("home_team_id")) for side in picks for part in picks[side].values() for f in part}
+    ratings = await _ratings_for(c, {t for t in opp_ids | set(teams.values()) if t is not None}, main_lid)
+    names = dict(_league_names)
+    for f in wanted.values():
+        other = f.get("league_id")
+        if other is not None and other != main_lid and other not in names and len(_league_names) < 500:
+            try:
+                _league_names[other] = (await c.league(other)).get("name") or ""
+            except BsdError:
+                _league_names[other] = ""
+            names[other] = _league_names[other]
+    form = {}
+    for side, tid in teams.items():
+        own = (ratings.get(tid) or {}).get("global_rating")
+        def entries(part):
+            return [team_research.form_entry(f, tid, incidents.get(f.get("id")), ratings, own, main_lid, names) for f in part]
+        form[side] = {"overall": entries(picks[side]["overall"]), "venue": entries(picks[side]["venue"])}
+    squads = {}
+    for side, tid in teams.items():
+        squads[side] = []
+        if tid and season_id:
+            try:
+                squads[side] = team_research.squad_compact(await c.team_player_stats(tid, season_id))
+            except BsdError as exc:
+                logger.info("squad stats unavailable for %s: %s", tid, exc)
+    research = {"fetched_at": datetime.now(timezone.utc).isoformat(), "form": form, "squads": squads,
+                "ratings": {side: ratings.get(tid) for side, tid in teams.items()}}
+    await db.execute(
+        """insert into bsd_context (matchup_id, research) values ($1, $2)
+           on conflict (matchup_id) do update set research = $2""", matchup_id, json.dumps(research))
+    return {"requests_used": b.used_today - before, "games": {s: len(v["overall"]) for s, v in form.items()}, "research": research}
+
+
 # --------------------------------------------------------------------------------------------- panel
 async def _pin_asof(matchup_id: int, when: datetime | None, latest) -> dict | None:
     if when is not None:
@@ -239,11 +371,11 @@ async def views_panel(matchup_id: int) -> dict:
         rows.append({"name": src, "probs": probs, "at": f["captured_at"].isoformat(),
                      **bsd_views.compare_to_pinnacle(probs, ref["fair"] if ref else None), "extra": extra})
     alerts = await db.fetch("select kind, old_value, new_value, text, created_at from bsd_alerts where matchup_id = $1 order by created_at desc limit 10", matchup_id)
-    ctx = await db.fetchrow("select fetched_at, h2h, form_home, form_away, situation from bsd_context where matchup_id = $1", matchup_id)
+    ctx = await db.fetchrow("select fetched_at, h2h, form_home, form_away, situation, research from bsd_context where matchup_id = $1", matchup_id)
     return {"linked": True, "home": link["home_team"], "away": link["away_team"], "sources": rows, "agreement": bsd_views.agreement([{"name": r["name"], "probs": r["probs"]} for r in rows]),
             "alerts": [{"kind": a["kind"], "old": a["old_value"], "new": a["new_value"], "text": a["text"], "at": a["created_at"].isoformat()} for a in alerts],
             "context": None if ctx is None else {"fetched_at": ctx["fetched_at"].isoformat(), "h2h": _loads(ctx["h2h"]),
-                                                 "form_home": _loads(ctx["form_home"]), "form_away": _loads(ctx["form_away"]), "situation": _loads(ctx["situation"])}}
+                                                 "form_home": _loads(ctx["form_home"]), "form_away": _loads(ctx["form_away"]), "situation": _loads(ctx["situation"]), "research": _loads(ctx["research"])}}
 
 
 # --------------------------------------------------------------------------------------------- scorecard
@@ -335,4 +467,4 @@ def _context_due(max_n: int):
 
 
 async def refresh_context_round(round_label: str | None = None, max_matches: int = 6, reserve: int = 500) -> dict:
-    return await _round(round_label, "fetched", fetch_context, 10, max_matches, reserve, "context_checked_at", due_fn=_context_due(max_matches))
+    return await _round(round_label, "fetched", fetch_context, 40, max_matches, reserve, "context_checked_at", due_fn=_context_due(max_matches))

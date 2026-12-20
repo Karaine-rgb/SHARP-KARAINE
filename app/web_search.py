@@ -88,12 +88,19 @@ class TavilyClient:
             raise AiError(f"Tavily says the plan's limit is reached ({r.status_code}): {detail}")
         raise AiError(f"Tavily HTTP {r.status_code}: {detail}")
 
-    async def search(self, query: str, *, topic: str = "news", time_range: str = "week", max_results: int = 4, include_domains: list[str] | None = None) -> list[dict]:
+    async def search(self, query: str, *, topic: str = "news", time_range: str = "week", max_results: int = 4, include_domains: list[str] | None = None,
+                     country: str | None = None, language: str | None = None) -> list[dict]:
+        """`country` / `language` boost local-media results (Tavily: only with topic "general"); `include_domains` restricts to those sites."""
         if not self.configured:
             raise AiError("TAVILY_API_KEY is not set on the server")
         await self.ledger.reserve(1, query)
         body = {"query": query[:380], "search_depth": "basic", "topic": topic, "max_results": max_results, "chunks_per_source": 2,
                 "include_published_date": True, "time_range": time_range}
+        if country:
+            body["topic"] = "general"                  # Tavily's country boost exists only for the general topic
+            body["country"] = country
+        if language:
+            body["language"] = language
         if include_domains:
             body["include_domains"] = include_domains
         else:

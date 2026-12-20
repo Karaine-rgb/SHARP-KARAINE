@@ -134,9 +134,23 @@ class BsdClient:
     async def league_standings(self, league_id: int) -> dict:
         return await self.get(f"leagues/{int(league_id)}/standings")
 
-    async def team_fixtures(self, team_id: int, date_from: str, date_to: str) -> list[dict]:
-        page = await self.get(f"teams/{int(team_id)}/fixtures", {"date_from": date_from, "date_to": date_to, "limit": 30})
+    async def team_fixtures(self, team_id: int, date_from: str, date_to: str, limit: int = 30) -> list[dict]:
+        page = await self.get(f"teams/{int(team_id)}/fixtures", {"date_from": date_from, "date_to": date_to, "limit": limit})
         return page.get("results") or []
+
+    async def event_incidents(self, event_id: int) -> dict:
+        return await self.get(f"events/{int(event_id)}/incidents")
+
+    async def ratings(self, *, league_id: int | None = None, team_id: int | None = None) -> list[dict]:
+        params = {"limit": 100}
+        if league_id is not None:
+            params["league_id"] = int(league_id)
+        if team_id is not None:
+            params["team_id"] = int(team_id)
+        return (await self.get("ratings", params)).get("results") or []
+
+    async def team_player_stats(self, team_id: int, season_id: int) -> dict:
+        return await self.get(f"teams/{int(team_id)}/player-stats", {"season_id": int(season_id)})
 
     async def referee(self, referee_id: int) -> dict:
         return await self.get(f"referees/{int(referee_id)}")

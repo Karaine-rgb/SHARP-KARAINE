@@ -300,3 +300,11 @@ create index if not exists idx_ai_briefs_match on ai_briefs (matchup_id, created
 
 alter table bsd_context add column if not exists situation jsonb;
 alter table ai_briefs add column if not exists notes text;
+
+alter table bsd_context add column if not exists research jsonb;
+
+create table if not exists bsd_incidents (
+    event_id   bigint primary key,
+    fetched_at timestamptz not null default now(),
+    data       jsonb not null
+);

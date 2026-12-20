@@ -261,19 +261,26 @@
     <section id="dd-brief" class="odds-section">
       <h3>Why this game is hard to bet on</h3>
       <p class="dim small">
-        Collects what this tool knows about the match (Pinnacle's price and its moves, the other market views, team news, form) into one prompt.
-        <strong>Copy Gemini prompt</strong> puts it on your clipboard to paste into Gemini or any chat that can search the web: nothing is sent from the server.
-        <strong>Ask AI</strong> does a short research run: web searches (Tavily, with one limited to football news sites), reads the most useful articles in full,
-        takes notes, follows up on what it found (named players, managers' comments), then asks a free-tier model (Groq) to write the brief from this tool's data and
-        those numbered, dated sources. It takes 1-2 minutes (the model's per-minute limit) and uses about 10 search credits and 2 AI requests. It explains the situation
-        and the uncertainty; it makes no pick, and nothing here has been shown to predict results. A small model can still misread or mis-cite, so check the sources.
+        Collects what this tool knows about the match into one text: Pinnacle's price and its moves, the other market views, team news, <strong>each side's last five games
+        (overall and at the relevant venue) with how each was won or lost, the strength of the opponent and any red cards, penalties or VAR decisions</strong>,
+        <strong>how key each absentee has been this season</strong> (minutes, goals + assists, rating), the table, rest days and cup / European congestion, weather and referee.
+        <strong>Copy Gemini prompt</strong> puts it on your clipboard, with instructions to read each club's own national media in its language, to paste into Gemini or any chat that can
+        search the web: nothing is sent from the server.
+        <strong>Ask AI</strong> does a research run: searches in each club's language with a country boost and on its national outlets, reads the most useful articles in full, takes notes,
+        follows up on what it found, then asks a free-tier model (Groq) to write a per-team file (team news, form, key absentees, motivation, rotation risk) from this tool's data and
+        those numbered, dated sources. It takes 1-2 minutes and uses about 12 search credits and 2 AI requests. It explains the situation and the uncertainty; it makes no pick, and nothing
+        here has been shown to predict results. A small model can still misread, mis-cite or add detail, so check the sources; a warning appears if it quotes season statistics the tool did not supply.
       </p>
       <div class="odds-head">
         <button id="brief-copy" class="btn btn-ghost btn-sm">Copy Gemini prompt</button>
-        <button id="brief-ask" class="btn btn-ghost btn-sm" title="A research run: about 10 search credits, 2 AI requests, 1-2 minutes">Ask AI (research run)</button>
+        <button id="brief-ask" class="btn btn-ghost btn-sm" title="A research run: about 12 search credits, 2 AI requests, 1-2 minutes">Ask AI (research run)</button>
         <span id="brief-status" class="small dim"></span>
       </div>
       <div id="brief-answer"></div>
+      <details id="brief-data" class="brief-data">
+        <summary class="small">Show the data this tool gathered (what both prompts contain)</summary>
+        <pre id="brief-facts" class="brief-facts small">Loading…</pre>
+      </details>
     </section>
 
     <section class="margin-section">

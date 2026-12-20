@@ -127,28 +127,34 @@ lineups) into one text. The "retrieval" is plain database queries; there is no i
   puts the data plus the question on your clipboard, to paste into Gemini or any chat that can search the web.
   Nothing is sent from the server and no key is needed. This is the route that gets live web context for free:
   Google's own pages (checked Dec 2026) say Search grounding is not available on the Gemini API's free tier.
-- **Ask AI** (optional) is a short research run, started by a click and followed on the page (1-2 minutes, because Groq's
-  free limit is 8,000 tokens a minute and the second model call has to wait for the window):
-  1. 5 web searches with Tavily: four open ones (match preview, each team's news, stakes) and one limited to preferred
-     football sites (`AI_PREFERRED_DOMAINS`; in a live test a search restricted to a site list returned few results, so
-     the list is an extra query and a ranking boost, not a filter);
-  2. the 6 most useful pages (preferred sites first, both teams named, recent, no video, at most 2 a site) are read in
-     full through Tavily's extract (the passages that answer the question; 1 credit per 5 pages);
-  3. a first model call takes team-tagged notes from those pages (full XIs when an article has one) and names up to 3
-     follow-up searches (named players, a manager's comments; it is told not to search for what the tool already holds);
+- **Ask AI** (optional) is a research run, started by a click and followed on the page (1-2 minutes, because Groq's free limit is 8,000 tokens a
+  minute and the second model call has to wait for the window):
+  1. 6 web searches with Tavily: an English match preview; for each club a search in **its country's language with Tavily's country and language boost**
+     and a search limited to **that country's national outlets** (`app/local_media.py`: 21 countries, with local-language words for injuries, suspensions, probable
+     lineups and press conference; the league name gives the country; an unknown country falls back to English and the generic `AI_PREFERRED_DOMAINS`); and one on stakes / rotation;
+  2. the 6 most useful pages (preferred / national outlets first, both teams named, recent, no video, at most 2 a site) are read in full through Tavily's extract;
+  3. a first model call takes team-tagged notes (full XIs when an article has one; foreign-language articles are read in their language and noted in English) and names up
+     to 3 follow-up searches;
   4. the follow-up searches run (up to 3 credits);
-  5. a second model call writes the brief from this tool's data, the notes and the numbered, dated sources; it is told not
-     to restate the data table, to put new information first, to keep every fact under its team, to label inferences and
-     not to judge whether the price is right.
-  Cost: about 10 Tavily credits (of 1,000 a month: roughly 100 runs), 2 Groq requests and 7-8K tokens (of 200,000 a day).
-  The answer, its notes and sources (cited ones first, full-read ones marked) are stored per match, **one answer per match**: saving a new one
-  deletes the older ones for that match (and the server deletes any extra ones left over at startup), so storage stays at one small row per match
-  however often you click.
-  Needs `TAVILY_API_KEY` and `GROQ_API_KEY`; caps (`TAVILY_MONTHLY_CAP` 900, `GROQ_DAILY_CAP` 80, `GROQ_DAILY_TOKENS` 170,000)
-  sit under the free allowances, every call is recorded in `ai_usage_log`, nothing is retried except one automatic
-  retry with lighter reasoning if the model returns an empty reply, the run paces itself under Groq's per-minute token
-  limit instead of failing, and a rejected key (401/403) switches that provider off until the server restarts. A click is
-  refused before any credit is spent if either allowance is short.
+  5. a second model call writes a **per-team file**: team news, form, key absentees, motivation, rotation risk, then likely XIs, conditions, what the price may be missing, red
+     flags and what is unknown, from this tool's data, the notes and the numbered dated sources.
+  Cost: about 12 Tavily credits (of 1,000 a month), 2 Groq requests and 10-12K tokens (of 200,000 a day). The team news is refreshed first if older than 3 hours.
+  The answer, its notes and sources are stored per match, **one answer per match**: saving a new one deletes the older ones for that match (and the server deletes any extra
+  ones left over at startup), so storage stays at one small row per match however often you click.
+  Needs `TAVILY_API_KEY` and `GROQ_API_KEY`; caps (`TAVILY_MONTHLY_CAP` 900, `GROQ_DAILY_CAP` 80, `GROQ_DAILY_TOKENS` 170,000) sit under the free allowances, every call is recorded
+  in `ai_usage_log`, nothing is retried except one automatic retry with lighter reasoning if the model returns an empty reply, the run paces itself under Groq's per-minute token limit
+  instead of failing, and a rejected key (401/403) switches that provider off until the server restarts. A click is refused before any credit is spent if either allowance is short.
+- **The per-game form and absentee numbers come from BSD, not from a model** (so both the copy-able prompts and Ask AI start from exact figures):
+  for each team the last five games in all competitions and the last five at the relevant venue (home games for the home side, away games for the visitors), each with the
+  opponent's rank and a stronger / similar / weaker label (BSD's team rating **today**, history is a paid add-on, so a proxy), the goals with minutes (90+5'), penalties and own goals,
+  who scored first, red cards for either side, penalties scored or missed, and VAR decisions (penalty given / refused, goal disallowed, card upgraded; BSD marks the player's side, not who
+  benefited, so they are stated neutrally); and for every absent player his share of the team's minutes this season, goals + assists, average rating and its rank among regulars
+  (the whole squad's season stats come from one request). First read about 30 BSD requests a match (the finished games' incident lists are kept for good, so later reads are cheap);
+  refreshed daily. Whether a refereeing decision was right is not in the data: Gemini / Ask AI are asked to check match reports for controversy.
+- **What a live run found and the guards added**: BSD lists incidents newest first (the first version read a 0-3 defeat as two goals scored; fixed by sorting into playing order, with
+  a test); with no absence list the model invented minutes and ratings for absentees ("season data from FACTS") and added positions and first names, so the model is told when there
+  are no absentee stats, season numbers may only be copied from the tool's lines, positions / first names / "derby" must come from the data or a source, and an answer that quotes
+  minutes or ratings found nowhere in the tool's data gets a visible warning. The outlet lists in `local_media.py` are from general knowledge and have not been checked against each site.
 - **Stakes, schedule and conditions from BSD** (also in the copy-able prompts): round, derby flag, travel distance, forecast
   weather, pitch, both coaches' style, the league table (position, points, goal difference, form, zone), each team's last
   results and next fixtures with the rest days and any other competition (a cup tie or European game), and the referee's

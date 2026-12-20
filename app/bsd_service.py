@@ -312,7 +312,7 @@ async def news_panel(matchup_id: int) -> dict:
             returned[r["side"]] += 1
             continue
         absences[r["side"]].append({
-            "name": r["name"], "position": r["position"], "availability": r["availability"], "injury_type": r["injury_type"],
+            "player_id": r["player_id"], "name": r["name"], "position": r["position"], "availability": r["availability"], "injury_type": r["injury_type"],
             "expected_return": r["expected_return"].isoformat() if r["expected_return"] else None, "first_seen": r["first_seen"].isoformat(),
             # an absence already there when we first looked is old news, not something that happened since
             "new_since_first_check": baseline is not None and (r["first_seen"] - baseline).total_seconds() > 300})

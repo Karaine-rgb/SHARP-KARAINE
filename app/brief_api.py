@@ -25,10 +25,11 @@ async def status():
 async def prompt(matchup_id: int):
     """The facts about one match and a ready-to-paste prompt for Gemini (or any chat that can search the web)."""
     try:
-        facts = match_brief.render_facts(await match_brief.build_pack(matchup_id))
+        pack = await match_brief.build_pack(matchup_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
-    text = match_brief.gemini_prompt(facts)
+    facts = match_brief.render_facts(pack)
+    text = match_brief.gemini_prompt(facts, match_brief.media_guide(pack))
     return {"facts": facts, "prompt": text, "chars": len(text)}
 
 
@@ -39,7 +40,8 @@ async def round_prompt(round_label: str | None = None):
         f"select m.id from matchups m where {cond} and m.mjp_round_label is distinct from '__deleting__' order by m.start_time limit {MAX_ROUND_MATCHES}", *params)
     if not rows:
         raise HTTPException(status_code=404, detail="no matches in this round")
-    blocks = [match_brief.render_facts(await match_brief.build_pack(r["id"])) for r in rows]
+    packs = [await match_brief.build_pack(r["id"]) for r in rows]
+    blocks = [match_brief.render_facts(p, compact=True) for p in packs]
     text = match_brief.round_prompt(blocks, round_label)
     return {"prompt": text, "matches": len(blocks), "chars": len(text)}
 
