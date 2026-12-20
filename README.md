@@ -136,8 +136,14 @@ lineups) into one text. The "retrieval" is plain database queries; there is no i
   3. a first model call takes team-tagged notes (full XIs when an article has one; foreign-language articles are read in their language and noted in English) and names up
      to 3 follow-up searches;
   4. the follow-up searches run (up to 3 credits);
-  5. a second model call writes a **per-team file**: team news, form, key absentees, motivation, rotation risk, then likely XIs, conditions, what the price may be missing, red
-     flags and what is unknown, from this tool's data, the notes and the numbered dated sources.
+  5. a second model call writes a **short verdict** (at most about 380 words, so it is not cut off by the model's length limit; if it is cut off it is written once more with
+     lighter reasoning, and a visible warning appears if it still is): **Verdict**; **Why it is hard to bet on** (3-5 ranked reasons, each with its evidence and the outcome it keeps
+     live: home / draw / away); **What the price says** (what Pinnacle's fair prices and the other views imply and why a jackpot compiler would want such a match: the tool does not know
+     how the bookmaker chooses jackpot matches, so this is labelled inference from the price shape, the market disagreement and the news uncertainty); **Team news that matters**;
+     **Check before kickoff**. The tool also computes **uncertainty signals** itself and puts them in the data both prompts carry: price shape (favourite probability, gap, draw price,
+     a 0-1 outcome-uncertainty figure), a level or tight opening handicap (39% of the 115 matches in this tool's history opened level), movement, market views disagreeing, key absences
+     (regulars with at least half the team's minutes), lineups only predicted, and rest / cup congestion. These are descriptive labels, not validated predictors. The longer per-team
+     research file is what the copy-able Gemini prompt asks for (Gemini has no such length limit), now ending with the same verdict.
   Cost: about 12 Tavily credits (of 1,000 a month), 2 Groq requests and 10-12K tokens (of 200,000 a day). The team news is refreshed first if older than 3 hours.
   The answer, its notes and sources are stored per match, **one answer per match**: saving a new one deletes the older ones for that match (and the server deletes any extra
   ones left over at startup), so storage stays at one small row per match however often you click.

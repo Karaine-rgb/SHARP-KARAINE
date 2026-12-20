@@ -523,8 +523,9 @@ def unsupported_stats(answer: str, facts: str) -> list[str]:
 def clean_answer(text: str) -> str:
     """Models sometimes write citations as 【5】, 【NOTE [11]】 or 【FACTS】 / 【UNCERTAINTY SIGNALS】; show them as [5] / (facts) so the page can link them."""
     def fix(m):
-        nums = re.findall(r"\d{1,2}", m.group(1))
-        return "[" + "][".join(nums[:2]) + "]" if nums else "(facts)"
+        inner = m.group(1)
+        nums = re.findall(r"\[(\d{1,2})\]", inner) or re.findall(r"^\s*(\d{1,2})\b", inner)       # 【NOTE [11]】 -> [11]; 【9†L1-L3】 -> [9]
+        return "".join(f"[{n}]" for n in nums[:2]) if nums else "(facts)"
     return re.sub(r"【([^】]*)】", fix, text)
 
 
