@@ -187,13 +187,17 @@
 
       <div class="saved-leagues-header">
         <span class="dim small">Leagues (tick the ones this round draws from)</span>
-        <button class="btn btn-ghost" id="btn-toggle-add-league">+ Add league</button>
+        <span class="league-actions">
+          <button class="btn btn-ghost" id="btn-import-leagues" title="Read Pinnacle's current soccer league list and save every league that is not saved yet">Add all Pinnacle leagues</button>
+          <button class="btn btn-ghost" id="btn-toggle-add-league">+ Add league</button>
+        </span>
       </div>
       <div id="add-league-form" class="add-league-form hidden">
         <input id="in-new-league-id" type="text" placeholder="League ID (from pinnacle.com network tab)" />
         <input id="in-new-league-name" type="text" placeholder="Name, e.g. Spain - La Liga" />
         <button class="btn" id="btn-save-league">Save</button>
       </div>
+      <div id="import-leagues-status" class="small dim"></div>
       <div id="saved-leagues-list" class="saved-leagues-list"></div>
 
       <label>MJP round label (used to group this round on the dashboard) <input id="in-round-label" type="text" placeholder="e.g. MJP September 2026 Week 1" /></label>

@@ -1012,3 +1012,5 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .margin-howto { margin-top: 6px; }
 .margin-howto p { margin: 6px 0 0; line-height: 1.45; }
 .chart-grid { align-items: start; }
+
+.league-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; }

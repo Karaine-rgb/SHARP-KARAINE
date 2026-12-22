@@ -1561,6 +1561,21 @@ async function loadSavedLeagues(checkIds) {
   });
 }
 
+document.getElementById("btn-import-leagues").onclick = async () => {
+  const btn = document.getElementById("btn-import-leagues");
+  const status = document.getElementById("import-leagues-status");
+  btn.disabled = true;
+  status.textContent = "Reading Pinnacle's league list…";
+  try {
+    const out = await api("/saved-leagues/import-pinnacle", { method: "POST" });
+    status.textContent = `Pinnacle lists ${out.fetched} soccer leagues with matches now: ${out.added.length} added, ${out.already_saved} were already saved${out.skipped_special ? `, ${out.skipped_special} special-market entries skipped` : ""}.`;
+    await loadSavedLeagues();
+  } catch (err) {
+    status.textContent = `Could not import: ${err.message}`;
+  }
+  btn.disabled = false;
+};
+
 document.getElementById("btn-toggle-add-league").onclick = () => {
   document.getElementById("add-league-form").classList.toggle("hidden");
 };

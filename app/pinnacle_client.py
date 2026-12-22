@@ -107,6 +107,12 @@ class ArcadiaClient:
             data = data.get("matchups", data.get("data", []))
         return data or []
 
+    async def get_soccer_leagues(self) -> list[dict]:
+        """GET /sports/29/leagues?all=false - the soccer leagues that currently have matches posted ({id, name, group, matchupCount, ...}).
+        all=true would list thousands, mostly empty or special-market entries (Corners, Bookings), so it is not used."""
+        data = await self._get("/sports/29/leagues", {"all": "false"})
+        return [x for x in (data if isinstance(data, list) else []) if x.get("id") is not None and x.get("name")]
+
     async def get_matchup_markets(self, matchup_id: int) -> list[dict]:
         """GET /matchups/{matchup_id}/markets/related/straight
 

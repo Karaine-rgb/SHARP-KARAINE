@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import db, round_delete
+from app import db, pinnacle_leagues, round_delete
 from app.bsd_api import router as bsd_router
 from app.brief_api import router as brief_router
 from app.bsd_jobs import jobs as bsd_jobs
@@ -25,6 +25,7 @@ FRONTEND_DIR = Path(__file__).parent / "frontend"
 async def lifespan(app: FastAPI):
     await db.init_pool()
     await db.ensure_schema()
+    await pinnacle_leagues.seed_once()
     round_delete.start_purge()  # finish any deletion interrupted by a restart
     await poller.start()
     await bsd_jobs.start()

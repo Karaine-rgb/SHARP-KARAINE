@@ -186,6 +186,13 @@ lineups) into one text. The "retrieval" is plain database queries; there is no i
   for up to 30 days to troubleshoot or investigate abuse, which can be turned off in its data settings). Tavily's
   terms have not been read. The BSD data in the prompt stays within BSD's license (own use, not redistributed).
 
+## Pinnacle league ids
+
+The Discovery panel's league list is the `saved_leagues` table. The 73 soccer leagues Pinnacle's guest API listed with matches posted on 2026-12-22 (`app/pinnacle_leagues.py`) are saved
+once, at the first start after this was added (a flag in `app_settings` stops them being re-added, so leagues you remove stay removed; names you gave to existing ones are kept).
+**Add all Pinnacle leagues** in the Discovery panel reads Pinnacle's current list and saves every league that is missing (only leagues with matches posted; Pinnacle's thousands of
+empty and special-market entries such as "Corners" and "Bookings" are not added). Saving a league only makes it tickable in Discovery; it does not start polling anything.
+
 ## Setup
 
 1. **Database.** Create a Supabase project, open the SQL editor, and run

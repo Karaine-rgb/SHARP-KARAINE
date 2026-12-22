@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, HTTPException, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from app import db
+from app import db, pinnacle_leagues
 from app import round_delete
 from app.odds import MARGIN_COLUMNS, margin_columns
 from app.pinnacle_client import ArcadiaClient, ArcadiaError
@@ -79,6 +79,21 @@ async def add_saved_league(body: SavedLeague):
         body.league_name,
     )
     return {"ok": True}
+
+
+@router.post("/saved-leagues/import-pinnacle")
+async def import_pinnacle_leagues():
+    """Read Pinnacle's current soccer league list and save every league that is not saved yet (names of saved ones are kept; special-market
+    entries such as 'Corners' are skipped)."""
+    client = ArcadiaClient(api_key=await get_arcadia_api_key())
+    try:
+        found = await client.get_soccer_leagues()
+    except ArcadiaError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        await client.aclose()
+    out = await pinnacle_leagues.add_missing([(int(x["id"]), str(x["name"])) for x in found])
+    return {"fetched": len(found), **out}
 
 
 @router.delete("/saved-leagues/{league_id}")
