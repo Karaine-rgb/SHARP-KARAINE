@@ -21,6 +21,7 @@ features and outcomes) and `results/tables.md` (all tables). The written verdict
 | `stats.py` | bootstrap that resamples whole matches |
 | `run.py` | split, tables, CSV |
 | `margin_favourite.py` | tests the idea that a 1X2 favourite without the top margin share is not being hammered (`python -m backtest.margin_favourite --data DIR`); output in `results/margin_favourite.md` |
+| `margin_spread.py` | how Pinnacle spreads its 1X2 margin, measured on results, and how it moves with the odds (needs numpy, scipy, pandas; `python -m backtest.margin_spread download --fd DIR`, then `analyse --fd DIR --exports DIR`); output in `results/margin_spread.md` |
 | `early_late.py` | does early steam beat late steam? (`python -m backtest.early_late --data DIR`); output in `results/early_vs_late.md` |
 
 To rerun with more data: drop new exports in the data folder and run again. The split is recomputed (earliest 70% of

@@ -656,6 +656,9 @@ came at limit increases).
   snapshots. Doubling the limit cuts the margin by about 0.5pp. Time to
   kickoff alone explains little (R^2 0.07) and adds almost nothing once the
   limit is in the model, so the time effect acts through liquidity.
+  **Corrected in section 17:** that holds when all matches are pooled. Within a
+  single match, time to kickoff (log hours) explains the margin at least as well
+  as the limit (48.4% vs 41.9%), and the limit adds only 0.6 points on top.
 - Markets move together at the close: AH margin = 0.59 + 0.54 * (1X2 margin),
   R^2 0.92; Total margin = 1.33 + 0.46 * (1X2 margin), R^2 0.90. At the
   close the AH margin is about 0.70 of the 1X2 margin, the total about 0.81.
@@ -803,6 +806,20 @@ and home/away form (0.50) look informative on their own only because they correl
 rating neither has a detectable coefficient (t between -1.5 and -0.1). The idea that a team poor in general but
 strong at home is priced above its form is not supported in this sample; the sample is small and may be too weak
 to see a small effect. Details, caveats and how to repeat it: `backtest/results/price_vs_strength.md`.
+
+## 17. How Pinnacle spreads the 1X2 margin, measured on results
+
+156,201 matches with Pinnacle closing prices and results (football-data.co.uk, 2012 to 22 July 2025) plus 92 matches from our exports.
+
+- Each pick carries about a third of the margin in percentage points, whatever its odds. An equal-percentage split is rejected (z = 5.47);
+  the tool's power formula ties with equal thirds (z = 0.07), so the dashboard's split is a fair approximation. Section 14.3 could not separate the methods on 175 matches.
+- As a cost per stake that is 1.832% at odds 1.5-2 and 24.105% above 10.
+- In balanced matches the draw carries less margin than a third (29.713% happened, 29.277% priced), but backing it still lost 1.900%.
+- Odds moves transfer probability between picks and leave the total almost unchanged; 62.6% of the decline came while the odds were still.
+- A pick's closing margin does not depend on whether it shortened or drifted (slope +0.001, se 0.041).
+- League explains 50.6% of closing-margin differences, league, year and favourite strength together 65.7%.
+
+Tables, limits and how to repeat it: `backtest/results/margin_spread.md`.
 
 *Last updated from a backtesting session covering up to 175 real Megajackpot
 matches across eight September and October 2026 rounds.*
