@@ -1010,7 +1010,17 @@ tbody tr:hover { background: rgba(56, 214, 255, 0.05); }
 .margin-legend .legend-row { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-bottom: 3px; }
 .margin-legend .legend-group { color: var(--text); font-weight: 700; }
 .margin-howto { margin-top: 6px; }
-.margin-howto p { margin: 6px 0 0; line-height: 1.45; }
+.margin-howto p { margin: 8px 0 0; line-height: 1.5; }
+.margin-howto ul { margin: 4px 0 0; padding-left: 20px; }
+.margin-howto li { margin: 3px 0; line-height: 1.5; }
+.chart.chart-cost { height: 190px; }
+.margin-cost-legend { margin-top: 10px; }
+.chart-legend .dash.dash-solid { border-top-style: solid; }
+.margin-pick-table { margin: 10px 0; }
+.margin-pick-table th, .margin-pick-table td { padding: 7px 4px; }
+.margin-pick-table .odds-num { white-space: nowrap; overflow-wrap: normal; }
+.margin-pick-table .odds-num .small { font-size: 11px; }
+.margin-pick-table .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; margin-right: 4px; }
 .chart-grid { align-items: start; }
 
 .league-actions { display: inline-flex; gap: 8px; flex-wrap: wrap; }

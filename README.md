@@ -77,10 +77,12 @@ Per-bookmaker odds are a paid add-on and are **not** used.
   endpoint (3 requests per refresh), and the lineups themselves (confirmed or BSD's prediction). Each absence shows when this tool first saw it; absences already
   listed at the first check are not marked "new". The squad list is the club's current state, not specific to the match.
 - **Margin charts sit with their market**: the raw-data section is grouped as **1X2**, **Asian handicap** and **Total goals**, and each group has one margin chart
-  right beside that market's fair-probability chart. The margin chart holds everything the two older margin charts showed, on two axes: **left axis, solid lines**: the total
-  margin (%) and each pick's margin in percentage points; **right axis, dashed lines**: each pick's share of the total margin (%). Hovering fills the line under the chart with every value at
-  that moment (and the latest values otherwise); a short summary gives open → latest and, for the handicap and total, the line and how often it changed (grey squares on the chart mark
-  each change); "How to read this chart" explains the lines. A last block compares the total margin of the three markets in one chart and one table. Descriptive only
+  right beside that market's fair-probability chart. The upper chart has two axes: **left axis, dashed lines**: the total
+  margin (%) and each pick's margin in percentage points; **right axis, solid lines**: each pick's share of the total margin (%). The lower chart (solid lines, same time axis, linked
+  scrolling and crosshair) shows each pick's **margin as % of stake**: (price-implied - fair) / price-implied, the average loss per 100 staked if the fair probability is right. It has its
+  own axis because a longshot can pass 25% and would flatten the other lines. Hovering either chart fills the line under them with every value at that moment (the latest values
+  otherwise). A short summary gives the total open → latest and, for the handicap and total, the line and how often it changed (grey squares on the chart mark each change); a table gives
+  each pick's odds, points, % of stake and share, latest and open. "How to read this chart" explains every line with a worked example from the match. A last block compares the total margin of the three markets in one chart and one table. Descriptive only
   (RESEARCH_FINDINGS.md section 14 found no predictive value in the margin split).
 - **Team-news markers on the 1X2 fair-probability chart**: on each team's own line, a grey square for the
   absences already listed at the first check, a red arrow for newly listed absences and a green arrow for players
