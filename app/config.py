@@ -76,7 +76,7 @@ class Settings:
     groq_base_url: str = _env("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
     groq_model: str = _env("GROQ_MODEL", "openai/gpt-oss-120b")
     groq_daily_cap: int = int(_env("GROQ_DAILY_CAP", "80"))
-    groq_reasoning: str = _env("GROQ_REASONING", "medium")      # low | medium | high for the gpt-oss models (more reasoning = fewer mix-ups, more tokens)
+    groq_reasoning: str = _env("GROQ_REASONING", "low")         # low | medium | high for the verdict; medium used up its length limit on reasoning in live runs and had to be written twice
     ai_max_prompt_chars: int = int(_env("AI_MAX_PROMPT_CHARS", "16000"))
     # Groq free limits for the default model: 8K tokens a minute, 200K a day. The pipeline paces itself under these.
     groq_tpm: int = int(_env("GROQ_TPM", "7000"))

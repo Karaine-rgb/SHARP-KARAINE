@@ -12,7 +12,9 @@ from app.config import settings
 MAX_SNIPPET = 900
 MAX_PAGE = 2600          # characters kept from each page read in full (the passages most relevant to the query)
 # Tavily's own "knowledge" pages (company profiles) and social posts came back as noise in a live test.
-EXCLUDE_DOMAINS = ["tavily.com", "facebook.com", "instagram.com", "tiktok.com"]
+# Tips sites publish generated line-ups and betting copy, not reporting.
+EXCLUDE_DOMAINS = ["tavily.com", "facebook.com", "instagram.com", "tiktok.com", "forebet.com", "feedinco.com", "footballdream.in", "predictz.com", "windrawwin.com", "freesupertips.com",
+                   "oddspedia.com", "oddschecker.com", "betting.betfair.com", "sportytrader.com", "tips.gg", "saintpicks.com", "sportpesa.com"]
 
 
 def iso_date(value) -> str | None:

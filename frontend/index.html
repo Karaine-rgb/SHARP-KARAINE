@@ -263,22 +263,18 @@
     </section>
 
     <section id="dd-brief" class="odds-section">
-      <h3>Why this game is hard to bet on</h3>
+      <h3>Why this game is hard to call</h3>
       <p class="dim small">
-        Collects what this tool knows about the match into one text: Pinnacle's price and its moves, the other market views, team news, <strong>each side's last five games
-        (overall and at the relevant venue) with how each was won or lost, the strength of the opponent and any red cards, penalties or VAR decisions</strong>,
-        <strong>how key each absentee has been this season</strong> (minutes, goals + assists, rating), the table, rest days and cup / European congestion, weather and referee.
-        <strong>Copy Gemini prompt</strong> puts it on your clipboard, with instructions to read each club's own national media in its language, to paste into Gemini or any chat that can
-        search the web: nothing is sent from the server.
-        <strong>Ask AI</strong> does a research run (searches in each club's language and on its national outlets, reads the most useful articles in full, takes notes, follows up on what it found)
-        and then writes a <strong>short verdict</strong> from all of it and this tool's data: why the match is hard to bet on (ranked reasons, with the outcome each keeps live), what the price suggests makes it
-        a jackpot fit (an inference: the tool does not know how the bookmaker chooses jackpot matches), the team news that matters, and what to check before kickoff. It takes 1-2 minutes (the model's per-minute limit)
-        and uses about 12 search credits and 2 AI requests. It makes no pick, and nothing here has been shown to predict results. A small model can still misread or mis-cite, so check the sources; a warning
-        appears if it quotes season statistics the tool did not supply or if its answer was cut off.
+        Based on three things only: <strong>team news, performances and form</strong>. No prices, handicaps or market figures go in, and sentences about odds or betting are cut from the articles and from the answer.
+        <strong>Ask AI</strong> searches each club's news in its own language and on its national outlets, reads the most useful articles in full, takes notes club by club, follows up on open
+        questions, and writes a verdict with the reasons the match is (or is not) hard to call. Under it, straight from the match data and not written by the AI: everyone listed as out or doubtful with how much
+        they have played and contributed, and <strong>each side's last five games overall and last five at home or away</strong> with how each was decided. A run takes 2-4 minutes (the model's per-minute limit).
+        <strong>Copy Gemini prompt</strong> puts the same data and question on your clipboard for Gemini or any chat that can search the web; nothing is sent from the server.
+        It makes no pick. A small model can still misread an article, so check the linked source for anything that matters.
       </p>
       <div class="odds-head">
         <button id="brief-copy" class="btn btn-ghost btn-sm">Copy Gemini prompt</button>
-        <button id="brief-ask" class="btn btn-ghost btn-sm" title="A research run: about 12 search credits, 2 AI requests, 1-2 minutes">Ask AI (research run)</button>
+        <button id="brief-ask" class="btn btn-ghost btn-sm" title="A research run: up to 13 search credits, 3-4 AI requests, 2-4 minutes">Ask AI (research run)</button>
         <span id="brief-status" class="small dim"></span>
       </div>
       <div id="brief-answer"></div>

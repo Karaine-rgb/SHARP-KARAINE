@@ -166,6 +166,94 @@ _VAR = {"penaltyAwarded": "penalty given", "penaltyNotAwarded": "penalty refused
         "cardUpgrade": "card upgraded", "redCardGiven": "red shown", "mistakenIdentity": "wrong player carded"}
 
 
+def _goals(e: dict) -> tuple[int, int]:
+    a, b = e["score"].split("-")
+    return int(a), int(b)
+
+
+def _trusted(e: dict) -> dict | None:
+    """The game's incident detail, only when its goals add up to the final score (BSD's incident list can be incomplete)."""
+    d = e.get("detail")
+    return d if d and (len(d["for"]), len(d["against"])) == _goals(e) else None
+
+
+def how_decided(e: dict) -> list[str]:
+    """How the game was won, drawn or lost, worked out from the goal times. Empty when the detail is missing or does not match the score."""
+    d = _trusted(e)
+    if d is None:
+        return []
+    mine, theirs = _goals(e)
+    out = []
+    behind = d["first_goal"] == "against"
+    if mine > theirs:
+        out.append("came from behind" if behind else "scored first")
+        out.append(f"{'one-goal win' if mine - theirs == 1 else f'won by {mine - theirs}'}, winning goal {_min(d['for'][theirs])}")
+    elif mine < theirs:
+        out.append("conceded first" if behind else "lost after scoring first")
+        out.append(f"{'one-goal defeat' if theirs - mine == 1 else f'lost by {theirs - mine}'}, decisive goal {_min(d['against'][mine])}")
+    elif mine:
+        last_for, last_against = d["for"][-1], d["against"][-1]
+        ours_last = (last_for["m"], last_for.get("a") or 0) > (last_against["m"], last_against.get("a") or 0)
+        out.append(f"equalised {_min(last_for)}" if ours_last else f"pegged back {_min(last_against)}")
+    for k, one, many in (("pens_for", "a penalty scored", "penalties scored"), ("pens_against", "a goal conceded from a penalty", "goals conceded from penalties"),
+                         ("missed_own", "missed a penalty", "penalties missed"), ("missed_opp", "opponent missed a penalty", "opponent penalties missed")):
+        if d[k]:
+            out.append(one if len(d[k]) == 1 else f"{len(d[k])} {many}")
+    if d["reds_own"]:
+        out.append("own red card " + ", ".join(_min(c) for c in d["reds_own"]))
+    if d["reds_opp"]:
+        out.append("opponent red card " + ", ".join(_min(c) for c in d["reds_opp"]))
+    var = [v for v in d["var"] if v["d"] in ("goalNotAwarded", "penaltyNotAwarded", "penaltyAwarded", "cardUpgrade")]
+    if var:
+        out.append("VAR: " + ", ".join(f"{_VAR[v['d']]} {_min(v)}" for v in var))
+    return out
+
+
+def form_pattern(entries: list[dict]) -> str:
+    """The run counted up (so that a model never has to count): record, goals, how the wins came, first goals, clean sheets, cards and penalties."""
+    if not entries:
+        return ""
+    sc = [_goals(e) for e in entries]
+    n = len(entries)
+    res = [e["result"] for e in entries]
+    bits = [f"{res.count('W')} won, {res.count('D')} drawn, {res.count('L')} lost", f"goals {sum(a for a, _ in sc)}-{sum(b for _, b in sc)}",
+            f"clean sheets {sum(1 for _, b in sc if b == 0)}", f"failed to score in {sum(1 for a, _ in sc if a == 0)}"]
+    if "W" in res:
+        bits.append(f"{sum(1 for a, b in sc if a - b == 1)} of {res.count('W')} win{'s' if res.count('W') > 1 else ''} by one goal")
+    if "L" in res:
+        bits.append(f"{sum(1 for a, b in sc if b - a == 1)} of {res.count('L')} defeat{'s' if res.count('L') > 1 else ''} by one goal")
+    full = [(e, _trusted(e)) for e in entries]
+    full = [(e, d) for e, d in full if d is not None]
+    if full:
+        k = len(full)
+        of = f" of {k}" + ("" if k == n else " games with details")
+        bits.append(f"scored first in {sum(1 for _, d in full if d['first_goal'] == 'for')}{of}")
+        late = sum(1 for e, d in full if e["result"] == "W" and d["for"][_goals(e)[1]]["m"] >= 80)
+        if late:
+            bits.append(f"{late} won with a goal in the 80th minute or later")
+        back = sum(1 for e, d in full if d["first_goal"] == "against" and e["result"] != "L")
+        if back:
+            bits.append(f"took something after conceding first in {back}")
+        shaped = sum(1 for _, d in full if d["reds_own"] or d["reds_opp"] or d["pens_for"] or d["pens_against"] or d["missed_own"] or d["missed_opp"])
+        if shaped:
+            bits.append(f"a red card or penalty in {shaped}")
+    return "; ".join(bits)
+
+
+def points(entries: list[dict]) -> int:
+    return sum({"W": 3, "D": 1, "L": 0}[e["result"]] for e in entries)
+
+
+def game_line(e: dict) -> str:
+    """One game for the reader of the answer: result, opponent, where and when, how strong the opponent is now, and how it was decided."""
+    word = {"W": "Won", "D": "Drew", "L": "Lost"}[e["result"]]
+    where = "home" if e["home"] else "away"
+    comp = "" if e["competition"] == "league" else f", {e['competition']}{' ' + e['round'] if e.get('round') else ''}"
+    strength = ", ".join(x for x in (f"{_ordinal(e['opp_rank'])} of {e['opp_of']}" if e.get("opp_rank") else "", {"stronger": "stronger team by rating", "weaker": "weaker team by rating", "similar": "similar rating"}.get(e.get("tier"), "")) if x)
+    how = how_decided(e)
+    return f"**{word} {e['score']}** v {e['opponent']} ({where}, {e['date']}{comp}){' · opponent ' + strength if strength else ''}" + (" · " + "; ".join(how) if how else "")
+
+
 def form_summary(entries: list[dict]) -> str:
     """The run in one line: W/D/L string and how it split by opponent strength."""
     if not entries:
@@ -207,7 +295,7 @@ def absentee_rows(absences: list[dict], squad: list[dict]) -> list[dict]:
     rows = []
     for a in absences:
         p = by_id.get(a.get("player_id")) or by_name.get(str(a.get("name", "")).lower())
-        row = {"name": a.get("name"), "status": a.get("availability"), "reason": a.get("injury_type") or "", "return": a.get("expected_return")}
+        row = {"name": a.get("name"), "status": a.get("availability"), "reason": a.get("injury_type") or "", "return": a.get("expected_return"), "position": a.get("position")}
         if p:
             row.update(apps=p["apps"], minutes=p["min"], team_apps=team_apps, minutes_share=(p["min"] / (team_apps * 90.0)) if team_apps else None,
                        goals=p["goals"], assists=p["assists"], ga_share=((p["goals"] + p["assists"]) / team_ga) if team_ga else None,
@@ -217,13 +305,18 @@ def absentee_rows(absences: list[dict], squad: list[dict]) -> list[dict]:
     return rows
 
 
+POSITIONS = {"G": "goalkeeper", "GK": "goalkeeper", "D": "defender", "DF": "defender", "M": "midfielder", "MF": "midfielder", "F": "forward", "FW": "forward"}
+
+
 def describe_absentee(r: dict) -> str:
-    base = f"{r['name']} ({r['status']}{', ' + r['reason'] if r.get('reason') else ''}{', back about ' + str(r['return']) if r.get('return') else ''})"
+    pos = str(r.get("position") or "")
+    pos = POSITIONS.get(pos.upper(), pos.lower())
+    base = f"{r['name']}{', ' + pos if pos else ''} ({r['status']}{', ' + r['reason'].replace('_', ' ') if r.get('reason') else ''}{', back about ' + str(r['return']) if r.get('return') else ''})"
     if "apps" not in r:
         return base + ": no season stats found"
-    bits = [f"{r['apps']} of {r['team_apps']} games, {r['minutes']:,} min ({r['minutes_share'] * 100:.0f}% of the team's minutes)" if r.get("minutes_share") is not None else f"{r['apps']} games"]
+    bits = [f"played in {r['apps']} of {r['team_apps']} games, {r['minutes']:,} min ({r['minutes_share'] * 100:.0f}% of the team's minutes)" if r.get("minutes_share") is not None else f"played in {r['apps']} games"]
     if r["goals"] or r["assists"]:
-        bits.append(f"{r['goals']} goals + {r['assists']} assists" + (f" ({r['ga_share'] * 100:.0f}% of the team's)" if r.get("ga_share") else ""))
+        bits.append(f"{r['goals']} goal{'' if r['goals'] == 1 else 's'} + {r['assists']} assist{'' if r['assists'] == 1 else 's'}" + (f" ({r['ga_share'] * 100:.0f}% of the team's)" if r.get("ga_share") else ""))
     if r.get("rating"):
-        bits.append(f"average rating {r['rating']:.2f}" + (f", {_ordinal(r['rating_rank'])} of {r['regulars']} regulars" if r.get("rating_rank") else ""))
+        bits.append(f"average match rating {r['rating']:.2f}" + (f" ({_ordinal(r['rating_rank'])} highest of the {r['regulars']} regulars)" if (r.get("rating_rank") or 99) <= 5 else ""))
     return base + ": " + "; ".join(bits)

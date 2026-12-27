@@ -116,8 +116,8 @@ def test_absentees_are_ranked_by_how_key_they_have_been():
     assert [r["name"] for r in rows] == ["Star Forward", "solid back", "Fringe Guy", "Unknown Kid"]
     star = rows[0]
     assert star["team_apps"] == 15 and star["minutes_share"] == pytest.approx(1300 / 1350) and star["ga_share"] == pytest.approx(13 / 21) and star["rating_rank"] == 1 and star["regulars"] == 3
-    assert tr.describe_absentee(star) == ("Star Forward (doubtful, Calf, back about 2027-01-02): 15 of 15 games, 1,300 min (96% of the team's minutes); "
-                                          "9 goals + 4 assists (62% of the team's); average rating 7.60, 1st of 3 regulars")
+    assert tr.describe_absentee(star) == ("Star Forward (doubtful, Calf, back about 2027-01-02): played in 15 of 15 games, 1,300 min (96% of the team's minutes); "
+                                          "9 goals + 4 assists (62% of the team's); average match rating 7.60 (1st highest of the 3 regulars)")
     assert "no season stats found" in tr.describe_absentee(rows[-1]) and tr.absentee_rows([{"name": "x"}], []) == []
 
 
@@ -155,40 +155,69 @@ def research_pack():
     away_done = [fx(20, "2026-12-14", 53, "Hull", 12, "Away FC", 2, 0)]
     away = [tr.form_entry(g, 12, None, RATINGS, 1800.0, 1, {}) for g in away_done]
     pack = fake_pack()
-    pack["views"]["context"]["research"] = {"form": {"home": {"overall": ent(done[-5:]), "venue": ent([g for g in done if g["home_team_id"] == 11][-5:])}, "away": {"overall": away, "venue": away}},
-                                            "squads": {"home": tr.squad_compact(SQUAD), "away": []}}
+    pack["context"]["research"] = {"form": {"home": {"overall": ent(done[-5:]), "venue": ent([g for g in done if g["home_team_id"] == 11][-5:])}, "away": {"overall": away, "venue": away}},
+                                   "squads": {"home": tr.squad_compact(SQUAD), "away": []}}
     pack["news"]["absences"]["home"] = [{"player_id": 1, "name": "Star Forward", "availability": "doubtful", "injury_type": "Calf", "expected_return": None}]
     return pack
 
 
+def test_how_each_game_was_decided_and_the_run_counted_up():
+    g = lambda m, a=0, k="": {"m": m, "a": a, "p": "x", "k": k}
+    def e(score, res, gf, ga, first, **kw):
+        d = {"for": gf, "against": ga, "first_goal": first, "reds_own": [], "reds_opp": [], "yellows_own": 0, "yellows_opp": 0, "pens_for": [], "pens_against": [], "missed_own": [], "missed_opp": [], "var": [], **kw}
+        return {"date": "2026-12-01", "opponent": "Hull", "home": True, "result": res, "score": score, "competition": "league", "round": None, "opp_rank": 18, "opp_of": 20, "tier": "weaker", "detail": d}
+    late = e("2-1", "W", [g(50), g(90, 4)], [g(10)], "against", pens_for=[g(90, 4, "pen")])
+    easy = e("3-0", "W", [g(5), g(20), g(70)], [], "for")
+    pegged = e("1-1", "D", [g(30)], [g(88)], "for", reds_own=[g(60)])
+    lost = e("0-1", "L", [], [g(75)], "against")
+    assert tr.how_decided(late) == ["came from behind", "one-goal win, winning goal 90+4'", "a penalty scored"]
+    assert tr.how_decided(easy) == ["scored first", "won by 3, winning goal 5'"]
+    assert tr.how_decided(pegged) == ["pegged back 88'", "own red card 60'"] and tr.how_decided(lost) == ["conceded first", "one-goal defeat, decisive goal 75'"]
+    broken = e("2-0", "W", [g(5)], [], "for")
+    assert tr.how_decided(broken) == []                                       # the goal list does not add up to the score: say nothing rather than something wrong
+    text = tr.form_pattern([late, easy, pegged, lost, broken])
+    for needle in ("3 won, 1 drawn, 1 lost", "goals 8-3", "clean sheets 2", "failed to score in 1", "1 of 3 wins by one goal", "1 of 1 defeat by one goal", "scored first in 2 of 4 games with details",
+                   "1 won with a goal in the 80th minute or later", "took something after conceding first in 1", "a red card or penalty in 2"):
+        assert needle in text, (needle, text)
+    assert tr.game_line(late) == "**Won 2-1** v Hull (home, 2026-12-01) · opponent 18th of 20, weaker team by rating · came from behind; one-goal win, winning goal 90+4'; a penalty scored"
+    assert tr.form_pattern([]) == "" and tr.points([late, pegged, lost]) == 4
+
+
 def test_the_facts_carry_the_detailed_form_and_the_absentee_importance():
     t = match_brief.render_facts(research_pack())
-    assert "FORM Liverpool, last 5 games in all competitions, oldest first" in t and "opposition strength = BSD team rating today" in t
-    assert "scored first" in t and "(described above)" in t and "FORM Liverpool, last 4 home games" in t
-    assert "FORM Tottenham, last 1 games in all competitions" in t and "FORM Tottenham, last 1 away games" in t
-    assert "OUT/DOUBTFUL for Liverpool, most important first" in t and "Star Forward (doubtful, Calf): 15 of 15 games" in t and "OUT/DOUBTFUL for Tottenham: nobody listed" in t
+    assert "FORM Liverpool, last 5 in all competitions, oldest first: LDLWW" in t and "HOME FORM Liverpool, last 4 home games" in t and "AWAY FORM Tottenham, last 1 away games" in t
+    assert "Star Forward (doubtful, Calf): played in 15 of 15 games" in t and "OUT/DOUBTFUL for Tottenham: nobody listed" in t
     short = match_brief.render_facts(research_pack(), compact=True)
-    assert "FORM Liverpool, last 5 games in all competitions" in short and "scored first" not in short and len(short) < len(t)
+    assert "FORM Liverpool, last 5 in all competitions" in short and "  Won " not in short and "  Won " in t and len(short) < len(t)
     pack = research_pack()
-    pack["views"]["context"]["research"] = None
+    pack["context"]["research"] = None
     assert "FORM Liverpool: WDLLW" in match_brief.render_facts(pack)             # without per-game research the short form summary stays
 
 
-def test_the_gemini_prompt_asks_for_the_research_file():
+def test_the_form_section_lists_every_game_newest_first_and_is_built_by_code():
+    t = match_brief.form_section(research_pack())
+    assert t.startswith("### Form, game by game") and "not written by the AI" in t
+    assert "#### Liverpool: last 5 games, all competitions" in t and "#### Liverpool: last 4 home games" in t and "#### Tottenham: last 1 away games" in t
+    first = t.split("#### Liverpool: last 5 games, all competitions")[1].split("\n- ")[1]
+    assert first.startswith("**Won 4-2** v Cup Side (home, 2026-12-16, League Cup Quarterfinals)")
+    assert match_brief.form_section(fake_pack()) == ""
+
+
+def test_the_gemini_prompt_asks_for_both_teams_news_form_and_a_verdict():
     pack = research_pack()
     pack["match"] = {**pack["match"], "league": "Spain - La Liga"}
     g = match_brief.gemini_prompt(match_brief.render_facts(pack), match_brief.media_guide(pack))
-    for needle in ("Both clubs are in Spain", "Spanish-language national and local media", "marca.com", "TEAM NEWS from the club's own national and local media", "last 5 at home",
-                   "how it was won or lost", "red cards, penalties given or refused, VAR reviews", "KEY ABSENTEES", "how key he has been this season", "MOTIVATION", "ROTATION RISK", "58 matches"):
+    for needle in ("Both clubs are in Spain", "Spanish-language national and local media", "marca.com", "TEAM NEWS, as accurate and recent as you can make it", "the last 5 at home for the home side or away for the visitors",
+                   "how they won", "helped by a penalty or red card", "HOW KEY each absentee is", "MOTIVATION AND ROTATION", "VERDICT"):
         assert needle in g, needle
     r = match_brief.round_prompt(["a", "b"], "R1")
-    assert "own country's national and local media in the local language" in r and "red cards / penalties / VAR" in r and "key absentees" in r
+    assert "own country's national and local media in the local language" in r and "how the last five games were won or lost" in r
 
 
 def test_the_final_prompt_keeps_the_notes_even_with_long_facts():
     docs = [{"n": 1, "title": "t", "url": "https://x.test/1", "published": "2026-12-18", "content": "c"}]
     out = match_brief.synth_message("F" * 12000, "N" * 5000, docs, [], 14000)
-    assert len(out) <= 14000 and "NOTES FROM ARTICLES:\n" + "N" * 3000 in out and "SOURCES:" in out
+    assert len(out) <= 14000 and "NOTES FROM ARTICLES:\n" + "N" * match_brief.NOTES_CAP in out and "SOURCES:" in out
     out2 = match_brief.synth_message("short facts", "short notes", docs, [], 14000)
     assert "short facts" in out2 and "short notes" in out2
 
@@ -300,7 +329,7 @@ async def test_the_event_itself_failing_is_reported(setup):
 
 def test_season_stats_the_tool_never_supplied_are_flagged():
     facts = match_brief.render_facts(research_pack())
-    ok = "Star Forward played 1,300 min with an average rating 7.60 this season."
+    ok = "Star Forward played 1,300 min with an average match rating 7.60 this season."
     assert match_brief.unsupported_stats(ok, facts) == []
     invented = "Unai Egiluz - 2025-26: 1 200 min, 0 goals, rating 6.5. Aymeric Laporte 2 100 min, rating of 7.2."
     assert match_brief.unsupported_stats(invented, facts) == ["1 200 min", "2 100 min", "rating 6.5", "rating 7.2"]
@@ -316,57 +345,11 @@ def test_the_final_prompt_says_when_there_are_no_absentee_stats():
     assert "ONLY be copied from the FACTS lines under OUT/DOUBTFUL" in match_brief.SYNTH_SYSTEM and "unless the FACTS say 'local derby'" in match_brief.SYNTH_SYSTEM
 
 
-# ----------------------------------------------------------------------------------------------- uncertainty signals and the verdict
-def signal_pack(probs=(0.37, 0.30, 0.33), ah=(0.0, 0.0)):
-    pack = research_pack()
-    pack["pinnacle"] = {"now": list(probs), "open": [0.36, 0.30, 0.34], "move_pp": [1.2, 0.0, -1.2], "snapshots": 8, "margin_pct": 3.0}
-    pack["ah"] = {"opening": ah[0], "current": ah[1]}
-    return pack
-
-
-def test_uncertainty_signals_describe_what_keeps_the_match_open():
-    sig = match_brief.uncertainty_signals(signal_pack())
-    text = "\n".join(sig)
-    assert sig[0].startswith("UNCERTAINTY SIGNALS") and "descriptive, not validated predictors" in sig[0]
-    assert "Price shape: Liverpool is the most likely outcome at 37.0% (no clear favourite), only 4.0 points ahead of Tottenham" in text and "the draw is 30.0%" in text
-    assert "outcome uncertainty 1.00 (1.00 = all three outcomes equally likely)" in text
-    assert "Movement: Liverpool has moved +1.2 points" in text
-    assert "a level opening line (39% of the 115 matches" in text
-    assert "Market views disagree on the favourite." in text                       # the fixture pack says the views disagree (no names given)
-
-
-def test_signals_for_a_clear_favourite_and_key_absences():
-    pack = signal_pack(probs=(0.62, 0.22, 0.16), ah=(-1.0, -1.25))
-    text = "\n".join(match_brief.uncertainty_signals(pack))
-    assert "(a clear favourite)" in text and "Handicap: opened at -1, now -1.25." in text and "level opening line" not in text
-    assert "Key absences for Liverpool (regulars with at least half the team's minutes): Star Forward (doubtful, 96% of minutes)" in text
-    assert "Key absences for Tottenham" not in text
-    assert "Lineups are only predicted so far" in text
-    pack["pinnacle"] = None
-    pack["ah"] = None
-    pack["views"] = None
-    pack["news"] = None
-    assert match_brief.uncertainty_signals(pack) == []
-
-
-def test_signals_note_disagreement_and_congestion():
-    pack = signal_pack()
-    pack["views"]["agreement"] = {"same_favourite": False, "picks": {"pinnacle": "home", "model": "away"}}
-    def g(days, comp):
-        return {"date": "2026-12-12", "opponent": "Someone", "home": True, "competition": comp, "round": None, "days": days, "result": "W 1-0"}
-    pack["views"]["context"]["situation"] = {"schedule": {"home": {"last": [g(-3.0, "League Cup")], "next": []}, "away": {"last": [g(-7.0, "league")], "next": []}}}
-    text = "\n".join(match_brief.uncertainty_signals(pack))
-    assert "Market views disagree on the favourite: Pinnacle Liverpool, BSD goals model Tottenham." in text
-    assert "Rest: Liverpool 3.0 days since the last game, Tottenham 7.0 (Liverpool played League Cup 3 days before)." in text
-    facts = match_brief.render_facts(pack)
-    assert facts.rstrip().splitlines()[-1].startswith("- ") and "UNCERTAINTY SIGNALS" in facts
-    assert "UNCERTAINTY SIGNALS" in match_brief.render_facts(pack, compact=True)
-
-
+# ----------------------------------------------------------------------------------------------- the verdict
 def test_the_verdict_prompt_has_the_requested_structure():
     s = match_brief.SYNTH_SYSTEM
-    for needle in ("AT MOST 380 words", "**Verdict**", "**Why it is hard to bet on**", "3 to 5 numbered reasons", "which outcome it keeps live (home / draw / away)", "**What the price says**",
-                   "does NOT know how the bookmaker chooses jackpot matches", "this part is inference", "**Team news that matters**", "**Check before kickoff**", "No pick",
-                   "Finish every section"):
+    for needle in ("ONLY three things: team news, performances and form", "NEVER mention odds, prices, probabilities, bookmakers, handicaps, markets, betting or jackpots", "**Verdict**", "Do not force doubt",
+                   "**Why it is hard to call**", "**What still leaves it open**", "**Team news: HOME TEAM NAME**", "**Team news: AWAY TEAM NAME**", "(confirmed), (reported), (sources disagree) or (BSD list only)",
+                   "**How they are playing**", "**Still unknown**", "No pick", "finish every section"):
         assert needle in s, needle
-    assert "VERDICT" in match_brief.TASK and "do not know how the bookmaker chooses jackpot matches" in match_brief.TASK
+    assert "VERDICT" in match_brief.TASK and "last 5 at home" in match_brief.TASK

@@ -963,8 +963,8 @@ function renderAnswer(text, sources) {
     }
     if (list) out.push("</ul>");
     list = false;
-    const head = line.match(/^#{1,4}\s+(.*)$/);
-    if (head) out.push(`<h4>${inline(head[1])}</h4>`);
+    const head = line.match(/^(#{1,4})\s+(.*)$/);
+    if (head) out.push(head[1].length === 3 ? `<h4 class="brief-part">${inline(head[2])}</h4>` : `<h4>${inline(head[2])}</h4>`);
     else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
   }
   if (list) out.push("</ul>");
@@ -981,11 +981,15 @@ function renderBriefAnswer(b) {
     el.innerHTML = "";
     return;
   }
+  if (b.outdated) {
+    el.innerHTML = `<p class="small dim">The answer saved on ${fmtShort(b.created_at)} was written when prices were still part of the question, so it is not shown. Press Ask AI for a new one.</p>`;
+    return;
+  }
   const all = (b.sources || []).filter((s) => /^https?:\/\//.test(s.url));
   const cited = all.filter((s) => s.cited);
   const other = all.filter((s) => !s.cited);
-  const stats = b.searches_used != null ? ` Used ${b.searches_used} search credits, read ${b.pages_read || 0} articles in full${b.followups && b.followups.length ? `, followed up on: ${b.followups.map(escapeHtml).join("; ")}` : ""}.` : "";
-  el.innerHTML = `<div class="brief-card"><div class="small dim">AI answer from ${escapeHtml(b.model || "the model")}, ${fmtShort(b.created_at)}.${stats} It used only this tool's data and the sources below; verify before relying on it.</div>
+  const stats = b.searches_used != null ? ` Used ${b.searches_used} search credits, read ${b.pages_read || 0} articles in full${b.followups && b.followups.length ? `, followed up on: ${b.followups.map(escapeHtml).join("; ")}` : ""}${b.skipped && b.skipped.length ? `, left out ${b.skipped.length} that named almost none of the club's current players (old or off topic)` : ""}.` : "";
+  el.innerHTML = `<div class="brief-card"><div class="small dim">AI answer from ${escapeHtml(b.model || "the model")}, ${fmtShort(b.created_at)}.${stats} The verdict uses the match data and the sources below; check them before relying on it.</div>
     <div class="brief-text">${renderAnswer(b.answer, b.sources)}</div>
     ${cited.length ? `<details open><summary class="small">Sources cited (${cited.length})</summary><ol class="brief-sources">${cited.map(sourceItem).join("")}</ol></details>` : ""}
     ${other.length ? `<details><summary class="small">Also searched, not cited (${other.length})</summary><ol class="brief-sources">${other.map(sourceItem).join("")}</ol></details>` : ""}
@@ -1055,19 +1059,22 @@ async function renderBriefPanel(matchupId) {
   };
   const ready = briefStatus && briefStatus.ai_ready;
   askBtn.disabled = !ready;
-  askBtn.title = ready ? "A research run: about 12 search credits, 2 AI requests, 1-2 minutes" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
+  askBtn.title = ready ? "A research run: up to 13 search credits, 3-4 AI requests, 2-4 minutes" : "Set TAVILY_API_KEY and GROQ_API_KEY on the server to switch this on";
   const left = briefStatus && ready ? `Search credits left this month: ${briefStatus.tavily.remaining} · AI requests left today: ${briefStatus.groq.remaining}` : briefStatus ? "Ask AI is off: TAVILY_API_KEY and GROQ_API_KEY are not both set on the server." : "";
   status.textContent = left;
   copyBtn.onclick = async () => {
     copyBtn.disabled = true;
+    status.textContent = "Bringing the form and team news up to date (up to a minute the first time)…";
     try {
-      const out = await api(`/brief/prompt?matchup_id=${matchupId}`);
+      const out = await api(`/brief/prompt?matchup_id=${matchupId}&refresh=true`);
+      if (currentDrilldownId !== matchupId) return;
       const copied = await copyOrShow("Prompt for Gemini", out.prompt, "Paste this into Gemini (or any chat that can search the web).");
       status.textContent = copied ? `Copied ${out.chars.toLocaleString()} characters. Paste it into Gemini.` : "";
     } catch (err) {
       status.textContent = `Could not build the prompt: ${err.message}`;
+    } finally {
+      copyBtn.disabled = false;
     }
-    copyBtn.disabled = false;
   };
   askBtn.onclick = async () => {
     askBtn.disabled = true;

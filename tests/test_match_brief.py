@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -92,12 +93,12 @@ def test_dates_are_shown_as_plain_dates():
 
 
 def test_results_must_name_one_of_the_teams():
-    pack = fake_pack()
-    ok = {"title": "Liverpool vs Tottenham preview", "content": "x"}
-    assert match_brief.relevant(ok, pack) and match_brief.relevant({"title": "t", "content": "news on the Spurs? no: Tottenham injuries"}, pack)
-    assert not match_brief.relevant({"title": "El Puerto de Mexico", "content": "department store"}, pack)
-    pack2 = fake_pack(match={**pack["match"], "home": "Manchester City", "away": "Hull City"})
-    assert match_brief.relevant({"title": "Manchester derby", "content": ""}, pack2) and not match_brief.relevant({"title": "Leeds City council", "content": ""}, pack2)
+    r = lambda title, content="": match_brief.relevant({"title": title, "content": content}, ["Manchester City", "Tottenham"])
+    assert r("Man City injury update") and r("t", "Tottenham injuries") and r("Manchester City v Hull")
+    assert not r("Manchester United transfer news") and not r("Leeds City council") and not r("El Puerto de Mexico", "department store")
+    assert not r("Tottenham v Hull prediction, odds and betting tips")
+    assert not r("Tottenham Women reach the final") and not r("Barcelona open Copa de la Reina defence")         # the men's match only
+    assert match_brief.relevant({"title": "1. FC Köln: Ausfälle", "content": ""}, ["FC Koln"])
 
 
 @pytest.mark.asyncio
@@ -156,7 +157,7 @@ async def test_groq_request_shape_and_result():
     c, lg = groq(handler)
     out = await c.chat("sys", "user")
     assert seen["url"] == "https://groq.test/openai/v1/chat/completions" and seen["auth"] == "Bearer gsk-key"
-    assert seen["body"]["max_completion_tokens"] == 1400 and seen["body"]["reasoning_effort"] == "medium" and seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
+    assert seen["body"]["max_completion_tokens"] == 1400 and seen["body"]["reasoning_effort"] == "low" and seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
     assert out["text"] == "Answer [1]" and out["usage"]["total_tokens"] == 150
     await c.chat("sys", "user", reasoning="high")
     assert seen["body"]["reasoning_effort"] == "high"
@@ -184,46 +185,68 @@ async def test_groq_failures():
 
 # ----------------------------------------------------------------------------------------------- facts and prompts
 def fake_pack(**over):
-    pack = {"match": {"id": 7, "home": "Liverpool", "away": "Tottenham", "league": "England - Premier League", "kickoff": KO, "round": "R1"},
-            "pinnacle": {"now": [0.452, 0.281, 0.267], "open": [0.43, 0.29, 0.28], "move_pp": [2.2, -0.9, -1.3], "snapshots": 12, "margin_pct": 3.2,
-                         "first_at": NOW.isoformat(), "last_at": NOW.isoformat()},
-            "ah": {"opening": -0.5, "current": -0.75, "shift": -0.25, "magnitude": 0.25, "direction": "home"},
-            "engine": {"favorite": "home", "lead_change": False, "confirming_move_pp": 2.0, "confidence": "moderate"},
-            "steam": [{"side": "home", "magnitude_pp": 2.4, "timing": "early", "hours_before_kickoff": 20.0, "swings": [{"change_pp": 2.4}]}],
-            "views": {"linked": True, "agreement": {"same_favourite": False}, "alerts": [{"kind": "kickoff", "old": "a", "new": "b", "text": "BSD moved the kickoff"}],
-                      "sources": [{"name": "pinnacle", "probs": [0.452, 0.281, 0.267], "delta_pp": [0, 0, 0], "extra": {}},
-                                  {"name": "model", "probs": [0.5, 0.247, 0.253], "delta_pp": [4.8, -3.4, -1.4], "extra": {"xg_home": 1.86, "xg_away": 1.08, "over25": 0.6}},
-                                  {"name": "polymarket", "probs": [0.512, 0.244, 0.244], "delta_pp": [6.0, -3.7, -2.3], "extra": {"liquidity": 291142.2}}],
-                      "context": {"form_home": {"matches": 5, "form": "WDLLW", "won": 2, "drawn": 1, "lost": 2, "goals_for": 7, "goals_against": 8, "points_per_match": 1.4}, "form_away": None,
-                                  "h2h": {"meetings": 74, "home_wins": 39, "draws": 18, "away_wins": 17, "avg_goals": 3.1, "recent": [{"date": "2026-09-15", "home": "Liverpool", "score": "3-1"}]}}},
-            "news": {"linked": True, "checked_at": "x", "absences": {"home": [{"name": "Hurt D", "availability": "injured", "injury_type": "Knee", "expected_return": "2027-01-10"}], "away": []},
-                     "lineups": {"status": "predicted", "home": {"formation": "4-3-3"}, "away": None}}}
+    pack = {"match": {"id": 7, "home": "Liverpool", "away": "Tottenham", "league": "England - Premier League", "kickoff": KO, "round": "R1"}, "linked": True,
+            "context": {"form_home": {"matches": 5, "form": "WDLLW", "won": 2, "drawn": 1, "lost": 2, "goals_for": 7, "goals_against": 8, "points_per_match": 1.4}, "form_away": None, "situation": None, "research": None},
+            "news": {"linked": True, "checked_at": "2026-12-27T05:00:00+00:00", "absences": {"home": [{"player_id": 90, "name": "Hurt D", "availability": "injured", "injury_type": "Knee", "expected_return": "2027-01-10"}], "away": []},
+                     "lineups": {"status": "predicted", "home": {"formation": "4-3-3", "starters": [{"name": "Keeper One"}, {"name": "Hurt D"}]}, "away": None}}}
     pack.update(over)
     return pack
 
 
-def test_render_facts_carries_every_section():
+NO_PRICES = ("pinnacle", "handicap", "steam", "polymarket", "favourite", "fair prob", "margin", "uncertainty signal", "kelly", "jackpot")
+
+
+def test_render_facts_carries_team_news_and_form():
     t = match_brief.render_facts(fake_pack())
-    for needle in ("Liverpool (home) vs Tottenham (away)", "45.2%", "margin 3.2%", "+2.2 pts", "opened at -0.5, now -0.75", "FAVOURITE READING: Liverpool",
-                   "STEAM MOVE: Liverpool +2.4 pts", "early (20.0 h", "BSD GOALS MODEL", "expected goals 1.86-1.08", "vs Pinnacle +4.8/-3.4/-1.4", "POLYMARKET", "liquidity $291,142",
-                   "do not name the same favourite", "SCHEDULE ALERT: BSD moved the kickoff", "FORM Liverpool: WDLLW", "HEAD TO HEAD: 74 meetings",
-                   "OUT/DOUBTFUL for Liverpool", "Hurt D (injured, Knee, back about 2027-01-10)", "OUT/DOUBTFUL for Tottenham: nobody listed", "LINEUPS: predicted (BSD's prediction, not official); Liverpool 4-3-3"):
+    for needle in ("Liverpool (home) vs Tottenham (away)", "FORM Liverpool: WDLLW", "FORM Tottenham: not available in this tool", "OUT/DOUBTFUL for Liverpool", "Hurt D (injured, Knee, back about 2027-01-10)",
+                   "CONFLICT: also in the listed starting XI", "OUT/DOUBTFUL for Tottenham: nobody listed", "PREDICTED XI (by BSD, not official) Liverpool: 4-3-3 Keeper One, Hurt D"):
         assert needle in t, needle
     assert "None" not in t
 
 
+def test_no_price_of_any_kind_reaches_the_prompts():
+    """The point of this panel: the user already sees the market figures, so none may be in the data or asked for."""
+    pack = fake_pack()
+    pack["context"]["situation"] = SITUATION
+    for facts in (match_brief.render_facts(pack), match_brief.render_facts(pack, compact=True)):
+        assert not [w for w in NO_PRICES if w in facts.lower()] and "%" not in facts
+    # the instructions name prices only to forbid them
+    for text in (match_brief.gemini_prompt("X"), match_brief.round_prompt(["X"], "R1"), match_brief.SYNTH_SYSTEM):
+        assert not re.search(r"pinnacle|steam|polymarket", text, re.I) and text.lower().count("handicap") == 1
+        assert re.search(r"(?:do not use or|never) mention odds, prices", text, re.I)
+
+
+@pytest.mark.asyncio
+async def test_build_pack_reads_no_market_table(monkeypatch):
+    queries = []
+
+    class DB:
+        async def fetchrow(self, q, *p):
+            queries.append(" ".join(q.split()))
+            if "from matchups" in q:
+                return {"id": 7, "home_team": "A", "away_team": "B", "league_name": None, "start_time": KO, "mjp_round_label": "R"}
+            return {"form_home": json.dumps({"form": "W"}), "form_away": None, "situation": None, "research": None}
+
+    async def news(mid):
+        return {"linked": True, "checked_at": None, "absences": {"home": [], "away": []}, "lineups": None}
+    monkeypatch.setattr(match_brief, "db", DB())
+    monkeypatch.setattr(match_brief.bsd_service, "news_panel", news)
+    pack = await match_brief.build_pack(7)
+    assert set(pack) == {"match", "linked", "context", "news"} and pack["linked"] and pack["context"]["form_home"] == {"form": "W"}
+    assert not any(t in q for q in queries for t in ("odds", "snapshot", "handicap", "market_views"))
+
+
 def test_render_facts_with_little_data():
-    t = match_brief.render_facts(fake_pack(pinnacle=None, ah=None, engine=None, steam=[], views=None, news=None))
-    assert t.startswith("MATCH: Liverpool (home) vs Tottenham (away)") and "no price stored yet" in t and "None" not in t
+    t = match_brief.render_facts(fake_pack(linked=False, context=None, news=None))
+    assert t.startswith("MATCH: Liverpool (home) vs Tottenham (away)") and "TEAM NEWS LIST: none stored" in t and "FORM Liverpool: not available" in t and "None" not in t
 
 
 def test_prompts_keep_the_rules():
     facts = match_brief.render_facts(fake_pack())
     g = match_brief.gemini_prompt(facts)
-    assert facts in g and "use web search" in g and "Do not invent facts" in g and "no pick" in g.lower() and "hard (or easier) to bet on" in g
+    assert facts in g and "use web search" in g and "Do not invent facts" in g and "No pick" in g and "purely from team news, performances and form" in g
     r = match_brief.round_prompt([facts, facts], "R1")
-    assert "--- MATCH 2 ---" in r and "2 in all" in r and "hardest to easiest" in r and "Give no picks" in r
-
+    assert "--- MATCH 2 ---" in r and "2 in all" in r and "hardest to easiest" in r and "Give no picks" in r and "purely from team news, performances and form" in r
 
 
 # ----------------------------------------------------------------------------------------------- facts: the situation
@@ -239,14 +262,117 @@ SITUATION = {"round": "Round 16", "derby": False, "neutral": False, "travel_km":
 
 def test_render_facts_includes_the_situation():
     pack = fake_pack()
-    pack["views"]["context"]["situation"] = SITUATION
+    pack["context"]["situation"] = SITUATION
     t = match_brief.render_facts(pack)
-    for needle in ("SITUATION: Round 16 | away side travels 283 km | forecast: rain, 13 C, wind 20.7", "COACHES: Liverpool: Coach A (attacking, usually 4-2-3-1); Tottenham: Coach B",
-                   "TABLE Liverpool: position 4, 26 pts from 15, goal difference +6, last five DLWDW, in the Champions League places", "TABLE Tottenham: position 12",
-                   "SCHEDULE Liverpool (rest before this match: 3.0 days): last: 2026-12-12 Leeds (H) D 0-0; 2026-12-16 Cup Rivals (H) W 4-2 [League Cup, Quarterfinals] | next: 2026-12-26 Hull (A) [] in 7 d".replace(" []", ""),
-                   "REFEREE: Ref Eree (110 matches, 4.4 yellow and 0.19 red cards a match, 2.6 goals a match)"):
+    for needle in ("OCCASION: Round 16", "COACHES: Liverpool: Coach A (usually 4-2-3-1); Tottenham: Coach B",
+                   "TABLE Liverpool: position 4, 26 pts from 15, goal difference +6, in the Champions League places", "TABLE Tottenham: position 12",
+                   "SCHEDULE Liverpool (3.0 days of rest before this match): last game: 2026-12-16 Cup Rivals (H) W 4-2 [League Cup, Quarterfinals] | next: 2026-12-26 Hull (A) in 7 d",
+                   "RECORDS COMPARED (Liverpool v Tottenham; each side's own games, not meetings between them): league points a game 1.73 v 1.33. Liverpool is ahead on every measure."):
         assert needle in t, needle
-    assert "SCHEDULE Tottenham" not in t and "None" not in t
+    assert "SCHEDULE Tottenham" not in t and "None" not in t and "Ref Eree" not in t and "rain" not in t
+
+
+# ----------------------------------------------------------------------------------------------- accuracy checks made by code
+def squad_pack():
+    pack = fake_pack()
+    mk = lambda names: [{"id": i, "name": n, "apps": 10, "min": 900, "goals": 1, "assists": 0, "rating": 7.0} for i, n in enumerate(names)]
+    pack["context"]["research"] = {"form": {}, "squads": {"home": mk(["Joan García", "Kike García", "Pol Lozano"]), "away": mk(["Roony Bardghji", "Gerard Martín", "Eric García"])}}
+    pack["news"]["absences"] = {"home": [{"player_id": 0, "name": "Pol Lozano", "availability": "injured", "injury_type": "Knee", "expected_return": None, "position": "M"}],
+                                "away": [{"player_id": 0, "name": "Roony Bardghji", "availability": "injured", "injury_type": None, "expected_return": None}]}
+    pack["news"]["lineups"] = None
+    return pack
+
+
+def test_bullets_about_the_other_clubs_players_are_removed():
+    """A live run listed a Barcelona player under Espanyol: articles about a match name both teams."""
+    pack = squad_pack()
+    notes = "- Roony - injured [9]\n- Gerard Martin: suspended [9]\n- Kike García - doubtful [9]\n- García - doubtful [9]\n- Someone New - out [3]\n- Manager said Roony is a threat [2]"
+    kept, dropped = match_brief.drop_wrong_club(notes, pack, "home")
+    assert dropped == ["- Roony - injured [9]", "- Gerard Martin: suspended [9]"]            # accents ignored; a surname both clubs have is kept
+    assert "Kike García" in kept and "- García" in kept and "Someone New" in kept and "Manager said Roony" in kept
+    answer = "**Verdict** Hard.\n\n**Team news: LIVERPOOL**\n- Roony – injured [9]\n- Pol Lozano – out [1]\n\n**Team news: Tottenham**\n- Roony – injured [9]\n- **Pol Lozano** – out [1]\n\n**Still unknown**\n- Roony"
+    fixed, dropped = match_brief.fix_team_sections(answer, pack)
+    assert len(dropped) == 2 and fixed.split("**Team news: Tottenham**")[0].count("Roony") == 0 and "- Roony – injured" in fixed.split("**Team news: Tottenham**")[1] and fixed.endswith("- Roony")
+
+
+def test_an_absence_cannot_keep_its_own_teams_win_alive():
+    pack = squad_pack()
+    bad = match_brief.backwards_reasons("1. **Pol Lozano absent** - weakens the midfield, keeping a home win alive.\n2. Pol Lozano out - keeps the draw alive.\n3. Roony Bardghji out - keeps a home win alive.", pack)
+    assert len(bad) == 1 and "Pol Lozano" in bad[0] and "home win" in bad[0]
+
+
+def test_claims_about_one_goal_margins_are_checked_against_the_games():
+    pack = squad_pack()
+    g = lambda res, score: {"result": res, "score": score, "opponent": "Hull", "date": "d", "home": True}
+    pack["context"]["research"]["form"] = {"home": {"overall": [], "venue": [g("L", "1-3"), g("L", "2-3"), g("W", "1-0"), g("W", "2-1")]}, "away": {"overall": [], "venue": [g("L", "0-1")]}}
+    f = match_brief.false_margin_claims
+    assert len(f("- Liverpool won two of four but both defeats came by a single goal; they fight.", pack)) == 1
+    assert len(f("Liverpool have lost twice, each by a single goal", pack)) == 1 and "1-3 v Hull" in f("Liverpool have lost twice, each by a single goal", pack)[0]
+    assert f("Liverpool: all wins by one goal, one of two defeats by one goal", pack) == [] and f("Tottenham: every defeat by one goal", pack) == [] and f("Liverpool lost once by one goal", pack) == []
+
+
+def test_invented_shares_and_totals_are_flagged():
+    known = "5 goals + 0 assists (14% of the team's); 3 goals + 1 assist (11% of the team's)"
+    assert match_brief.unsupported_shares("Mateta 14\u202f% (5 goals, 0 assists); together 25 % (8 goals, 1 assist)", known) == ["25%", "8 goals + 1 assists"]
+
+
+def test_records_compared_say_who_is_ahead_and_who_is_missing_more():
+    pack = squad_pack()
+    pack["context"]["situation"] = SITUATION
+    t = match_brief.form_balance(pack)
+    assert "Liverpool is ahead on every measure." in t and "Liverpool 1 (Pol Lozano); Tottenham 1 (Roony Bardghji)." in t
+    g = lambda r: {"result": r, "score": "1-0"}
+    pack["context"]["research"]["form"] = {"home": {"overall": [g("W")] * 5, "venue": [g("W")] * 5}, "away": {"overall": [g("L")] * 5, "venue": [g("W")] * 5}}
+    assert "Liverpool is ahead or level on every measure." in match_brief.form_balance(pack)
+    pack["context"]["research"]["form"]["home"]["venue"] = [g("L")] * 5
+    assert "The measures point in different directions." in match_brief.form_balance(pack)
+
+
+def test_old_articles_with_a_new_date_are_recognised():
+    """A live run found a years-old team-news page dated this week; its line-up had none of today's players."""
+    squad = [f"First{i} Surname{i}x" for i in range(20)]
+    d = lambda text: {"title": "Team news", "page": text + " filler words here" * 40, "content": ""}
+    assert match_brief.looks_old(d("Paulinho and Coutinho start"), squad)
+    assert not match_brief.looks_old(d("Surname1x and Surname7x start"), squad)
+    assert not match_brief.looks_old(d("Mikel Arteta on Saka"), squad, "Mikel Arteta")                 # a press conference: few names, but today's coach
+    assert not match_brief.looks_old(d("Paulinho starts"), squad[:5])                              # squad not known well enough to judge
+    assert not match_brief.looks_old({"title": "", "page": "Αθλητικός " * 200, "content": ""}, squad)   # another alphabet: cannot be judged by names
+
+
+def test_unverified_absences_are_taken_out_of_the_team_news():
+    """A live run reported a player who had left the club, and two absences no source was given for."""
+    pack = squad_pack()
+    pack["context"]["research"]["squads"]["home"] += [{"id": 50 + i, "name": f"Extra{i} Player{i}", "apps": 1, "min": 90, "goals": 0, "assists": 0, "rating": 6.5} for i in range(15)]
+    docs = [{"n": 4, "title": "Lozano out", "page": None, "content": ""}]
+    ans = ("**Team news: Liverpool**\n- Pol Lozano – out, knee (confirmed)\n- Thomas Partey – out, ankle [2]\n- Joan García – suspended (reported)\n- Kike García – doubtful [3] (reported)\n- No other absentees listed – fine\n\n**Still unknown**\n- x")
+    out, dropped = match_brief.fix_team_sections(ans, pack, docs)
+    assert "- Pol Lozano – out, knee (confirmed) Named in [4]" in out and "Partey" not in out and "Joan García" not in out and "No other absentees" in out
+    assert "- Kike García – doubtful [3] (reported) Not on BSD's list: check the source." in out
+    assert len(dropped) == 2 and dropped[0].endswith("squad data)") and dropped[1].endswith("no article given)")
+
+
+def test_the_clubs_own_site_is_recognised():
+    ok = match_brief.official_site
+    assert ok("https://www.arsenal.com/news/x", "Arsenal") and ok("https://www.fcbarcelona.com/en", "FC Barcelona") and ok("https://www.mancity.com/", "Manchester City") is False
+    assert not ok("https://arsenalinsider.com/x", "Arsenal") and not ok("https://www.city.com/", "Manchester City")
+
+
+def test_corroboration_says_which_articles_name_a_player():
+    docs = [{"n": 1, "title": "x", "page": "OutPol LozanoMuscle injury", "content": ""}, {"n": 2, "title": "Joan Garcia back", "page": None, "content": ""}]
+    assert match_brief.corroboration("Pol Lozano", docs) == "named in [1]"                         # table cells run together by the page reader
+    assert match_brief.corroboration("Eric García", docs, ["Joan García"]) == "not named in any article found"      # shared surname: needs the full name
+    assert match_brief.corroboration("Joan García", docs, ["Eric García"]) == "named in [2]"
+
+
+def test_betting_sentences_are_cut_and_ordinary_words_are_not():
+    text = "- Salah is out [1]. Pinnacle has them at 45%.\n- The odds are 2.10\n**Price** Bookmakers favour the draw.\nFlick apuesta por Balde. El pronóstico es reservado. The manager's quote was short."
+    out, n = match_brief.strip_market(text)
+    assert out == "- Salah is out [1].\nFlick apuesta por Balde. El pronóstico es reservado. The manager's quote was short." and n == 3
+
+
+def test_scores_that_no_source_contains_are_flagged():
+    known = "Won 2-1 v Hull; formation 4-3-3"
+    assert match_brief.unsupported_scores("They won 2-1, lost 1–2 and drew 3-3 in a 4-2-3-1; out 2-3 weeks since 2026-12-19", known) == ["3-3"]
 
 
 # ----------------------------------------------------------------------------------------------- the research run: pure parts
@@ -256,7 +382,8 @@ def doc(n, url, title="Liverpool vs Tottenham preview", published="2026-12-18", 
 
 def test_search_plan_for_an_english_league_uses_the_national_outlets():
     plan = match_brief.search_plan(fake_pack())
-    assert len(plan) == 6 and all("Liverpool" in q["q"] or "Tottenham" in q["q"] for q in plan) and "Premier League" in plan[0]["q"]
+    assert len(plan) == 7 and all("Liverpool" in q["q"] or "Tottenham" in q["q"] for q in plan) and "Premier League" in plan[0]["q"]
+    assert [q["side"] for q in plan] == [None] + ["home"] * 3 + ["away"] * 3                    # the same effort for both clubs
     assert sum(1 for q in plan if q.get("domains")) == 2 and "skysports.com" in plan[1]["domains"] and not any(q.get("country") for q in plan)
     assert match_brief.preferred_domains()[0] == "sportsmole.co.uk" and "skysports.com" in match_brief.preferred_domains()
 
@@ -266,7 +393,7 @@ def test_search_plan_for_a_spanish_league_searches_each_club_in_spanish():
     pack["match"] = {**pack["match"], "home": "Sevilla", "away": "Real Racing Club", "league": "Spain - La Liga"}
     plan = match_brief.search_plan(pack)
     local = [q for q in plan if q.get("country")]
-    assert len(plan) == 6 and [q["country"] for q in local] == ["spain", "spain"] and [q["language"] for q in local] == ["es", "es"] and all(q["topic"] == "general" for q in local)
+    assert len(plan) == 7 and [q["country"] for q in local] == ["spain", "spain"] and [q["language"] for q in local] == ["es", "es"] and all(q["topic"] == "general" for q in local)
     assert "Sevilla bajas lesionados" in local[0]["q"] and "Real Racing Club bajas" in local[1]["q"]
     outlets = [q for q in plan if q.get("domains")]
     assert len(outlets) == 2 and "marca.com" in outlets[0]["domains"] and "alineación probable" in outlets[0]["q"]
@@ -280,7 +407,7 @@ def test_rank_for_reading_prefers_good_pages_and_skips_video():
     docs = [doc(1, "https://www.youtube.com/watch?v=abc"), doc(2, "https://random.example/a", content="Liverpool only", published=None),
             doc(3, "https://www.skysports.com/football/news/1"), doc(4, "https://www.skysports.com/football/news/2"), doc(5, "https://www.skysports.com/football/news/3"),
             doc(6, "https://www.sportsmole.co.uk/x"), doc(7, "https://www.premierleague.com/en/video/4194254/x")]
-    out = match_brief.rank_for_reading(docs, fake_pack(), pref, k=5)
+    out = match_brief.rank_for_reading(docs, "Liverpool", pref, k=5)
     urls = [d["url"] for d in out]
     assert "https://www.youtube.com/watch?v=abc" not in urls and "https://www.premierleague.com/en/video/4194254/x" not in urls
     assert sum(1 for u in urls if "skysports.com" in u) == 2                          # at most two pages a site
@@ -292,28 +419,31 @@ def test_parse_reader_variants():
     assert notes == "- Van Dijk doubtful [4]\n- 4-2-3-1 [1]" and fu == ["Van Dijk knee injury update", "Tottenham Tonali suspension"]
     verbose = ("NOTES:\n- x\nFOLLOWUPS:\n- “Liverpool Premier League table December 2026” – to confirm current league position\n"
                "- Virgil van Dijk injury update – latest medical status and expected return\n- \"Tottenham Tonali fitness\" (to verify)\n- " + "word " * 20)
-    assert match_brief.parse_reader(verbose)[1] == ["Liverpool Premier League table December 2026", "Virgil van Dijk injury update", "Tottenham Tonali fitness"]
+    assert match_brief.parse_reader(verbose)[1] == ["Liverpool Premier League table December 2026", "Virgil van Dijk injury update"]
     notes, fu = match_brief.parse_reader("FOLLOWUPS:\n- Van Dijk knee injury update\nNOTES:\n- a [1]\n- Tonali omitted after")      # follow-ups first, notes cut short
     assert fu == ["Van Dijk knee injury update"] and notes == "- a [1]\n- Tonali omitted after"
     assert match_brief.parse_reader("NOTES:\n- only notes here")[1] == []
     notes, fu = match_brief.parse_reader("just some text without markers")
     assert notes == "just some text without markers" and fu == []
-    assert len(match_brief.parse_reader("NOTES:\n- a\nFOLLOW-UPS:\n" + "\n".join(f"- query number {i} here" for i in range(9)))[1]) == 3
+    assert len(match_brief.parse_reader("NOTES:\n- a\nFOLLOW-UPS:\n" + "\n".join(f"- query number {i} here" for i in range(9)))[1]) == match_brief.FOLLOWUPS == 2
 
 
 def test_messages_respect_the_size_caps():
     pack = fake_pack()
     docs = [{**doc(i, f"https://x.test/{i}", content="c" * 900), "page": "p" * 2600 if i <= 4 else None} for i in range(1, 11)]
-    msg = match_brief.reader_message(pack, docs, 13000)
-    assert len(msg) <= 13000 and msg.startswith("MATCH: Liverpool (home) vs Tottenham (away)") and "[1] " in msg
+    msg = match_brief.reader_message(pack, "home", docs, 11000)
+    assert len(msg) <= 11000 and msg.startswith("TEAM: Liverpool\nMATCH: Liverpool (home) vs Tottenham (away)") and "[1] " in msg and "PROVIDER LIST of Liverpool's absentees: Hurt D (injured, Knee)" in msg
+    # the biggest prompts fit under Groq's per-minute estimate (7,000), so no call can be refused as too large
+    assert llm.estimate_tokens(match_brief.READER_SYSTEM, "x" * match_brief.READER_CHARS) + 1500 <= 7000
+    assert llm.estimate_tokens(match_brief.SYNTH_SYSTEM, "x" * match_brief.SYNTH_CHARS) + 1700 <= 7000
     big = match_brief.synth_message("F" * 5000, "N" * 4000, docs, docs[:3], 9000)
-    assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("makes it a jackpot-draw fit?")
+    assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("how hard is this match to call, and why?")
     small = match_brief.synth_message("facts", "", docs[:2], [], 15000)
     assert "NOTES FROM ARTICLES:\n(none)" in small and "FOLLOW-UP SEARCH RESULTS" not in small
 
 
 # ----------------------------------------------------------------------------------------------- the research run
-READER_REPLY = "FOLLOWUPS:\n- Van Dijk knee injury update\n- Tottenham predicted lineup Vicario\nNOTES:\n- Van Dijk doubtful with a knee problem [1]\n- Spurs without a win in three [2]"
+READER_REPLY = "FOLLOWUPS:\n- Van Dijk knee injury update\nNOTES:\n- Van Dijk doubtful with a knee problem [1]\n- Spurs without a win in three [2]"
 WRITER_REPLY = "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three 【2】"
 
 
@@ -348,6 +478,7 @@ def wired(monkeypatch):
         raise LookupError("no BSD in this test")
     monkeypatch.setattr(match_brief, "build_pack", pack)
     monkeypatch.setattr(match_brief.bsd_extra, "fetch_situation", no_situation)
+    monkeypatch.setattr(match_brief.bsd_extra, "fetch_research", no_situation)
     state = {"searches": [], "extract": None, "chats": [], "steps": []}
 
     def tav_handler(req):
@@ -367,7 +498,7 @@ def wired(monkeypatch):
     def groq_handler(req):
         body = json.loads(req.content)
         state["chats"].append(body)
-        return httpx.Response(200, json={"model": "openai/gpt-oss-120b", "choices": [{"message": {"content": READER_REPLY if len(state["chats"]) == 1 else WRITER_REPLY}}],
+        return httpx.Response(200, json={"model": "openai/gpt-oss-120b", "choices": [{"message": {"content": READER_REPLY if body["messages"][0]["content"] == match_brief.READER_SYSTEM else WRITER_REPLY}}],
                                          "usage": {"total_tokens": 1500}})
     t, tl = tavily(tav_handler)
     clock = Clock()
@@ -381,38 +512,56 @@ def wired(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_ask_searches_reads_pages_takes_notes_follows_up_and_writes(wired):
+async def test_run_ask_treats_both_clubs_alike_and_writes_one_answer(wired):
     steps = []
     out = await match_brief.run_ask(7, lambda step, detail="": steps.append(step))
-    # searches: 6 planned + 2 follow-ups from the reader's notes; the national-outlet queries carry include_domains
     qs = wired["searches"]
-    assert len(qs) == 8 and sum(1 for b in qs if "include_domains" in b) == 2 and "skysports.com" in qs[1]["include_domains"] and "exclude_domains" in qs[0]
-    assert [b["query"] for b in qs[6:]] == ["Van Dijk knee injury update", "Tottenham predicted lineup Vicario"]
-    # pages: at most 6 read, with the match question as the focus
-    ex = wired["extract"]
-    assert 1 <= len(ex["urls"]) <= 6 and "injuries" in ex["query"] and "Liverpool Tottenham" in ex["query"]
-    assert out["pages_read"] == len(ex["urls"]) - 1 and out["followups"] == ["Van Dijk knee injury update", "Tottenham predicted lineup Vicario"]
-    # model calls: reader sees page text, writer sees facts + notes + sources
-    reader, writer = wired["chats"]
-    assert "FULL TEXT of https://" in reader["messages"][1]["content"] and reader["messages"][0]["content"].startswith("You read football news excerpts")
-    wmsg = writer["messages"][1]["content"]
-    assert "FACTS:\nMATCH: Liverpool (home)" in wmsg and "Van Dijk doubtful with a knee problem [1]" in wmsg and "SOURCES:\n[1] " in wmsg and "FOLLOW-UP SEARCH RESULTS" in wmsg
-    assert writer["max_completion_tokens"] == 1500 and writer["reasoning_effort"] == "medium" and reader["max_completion_tokens"] == 1700 and reader["reasoning_effort"] == "low" and "AT MOST 380 words" in writer["messages"][0]["content"] and "UNCERTAINTY SIGNALS" in writer["messages"][0]["content"]
-    # answer: citations normalised, sources flagged
-    assert out["answer"] == "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]" and out["notes"].startswith("- Van Dijk doubtful")
-    cited = {s["n"] for s in out["sources"] if s["cited"]}
-    assert cited == {1, 2} and any(s["read_in_full"] for s in out["sources"]) and all("junk" not in s["url"] for s in out["sources"])
-    assert len({s["url"] for s in out["sources"]}) == len(out["sources"]) <= match_brief.MAX_DOCS
+    assert len(qs) == 9 and sum(1 for b in qs if "include_domains" in b) == 2 and "exclude_domains" in qs[0]            # 7 planned + 1 follow-up a club
+    assert [b["query"] for b in qs[7:]] == ["Van Dijk knee injury update"] * 2
+    # three model calls: notes on each club, then the verdict
+    home, away, writer = wired["chats"]
+    assert home["messages"][1]["content"].startswith("TEAM: Liverpool") and away["messages"][1]["content"].startswith("TEAM: Tottenham")
+    assert "FULL TEXT of https://" in home["messages"][1]["content"] and home["reasoning_effort"] == "low"
+    w = writer["messages"][1]["content"]
+    assert "FACTS:\nMATCH: Liverpool (home)" in w and "LIVERPOOL (home side):\n- Van Dijk doubtful" in w and "TOTTENHAM (away side):" in w and "SOURCES:\n[1] " in w
+    assert not [x for x in NO_PRICES if x in w.lower()]
+    # the answer: the model's verdict, then the parts this code writes; citations normalised, sources flagged
+    assert out["answer"].startswith("**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]\n\n### Who is out or doubtful, full list") and "- Hurt D (injured, Knee" in out["answer"]
+    assert out["notes"].startswith("#### Liverpool\n- Van Dijk doubtful") and "#### Tottenham" in out["notes"]
+    assert {s["n"] for s in out["sources"] if s["cited"]} == {1, 2} and any(s["read_in_full"] for s in out["sources"]) and all("junk" not in s["url"] for s in out["sources"])
+    assert len({s["url"] for s in out["sources"]}) == len({s["n"] for s in out["sources"]}) == len(out["sources"])
+    assert any("no game-by-game form" in x for x in out["warnings"])                                                    # none stored in this test: said plainly
     # budgets and storage
-    assert (await wired["tl"].snapshot())["used"] == out["searches_used"] == 8 + 2 and (await wired["gl"].snapshot())["used"] == 2
-    assert (await wired["tokens"].snapshot())["used"] == 3000
+    assert (await wired["tl"].snapshot())["used"] == out["searches_used"] <= 13 and (await wired["gl"].snapshot())["used"] == 3 and (await wired["tokens"].snapshot())["used"] == 4500
     row = wired["db"].inserted[0]
-    assert row[1] == "openai/gpt-oss-120b" and row[6].startswith("- Van Dijk") and json.loads(row[4])[0].startswith("Liverpool vs Tottenham preview")
-    assert json.loads(row[4])[-2:] == ["Van Dijk knee injury update", "Tottenham predicted lineup Vicario"] and json.loads(row[5])["reader"]["total_tokens"] == 1500
-    assert steps[0].startswith("Gathering") and any(x.startswith("Searching the web") for x in steps) and any(x.startswith("Reading the") for x in steps)
-    assert any(x.startswith("Following up") for x in steps) and steps[-1] == "Writing the brief"
-    assert wired["clock"].slept and all(x <= 61 for x in wired["clock"].slept)      # the second model call only waited out the request gap / window
-    assert (await match_brief.latest(7))["notes"] == "n"
+    assert row[1] == "openai/gpt-oss-120b" and json.loads(row[5])["style"] == match_brief.STYLE and json.loads(row[5])["reader_home"]["total_tokens"] == 1500
+    assert steps[0].startswith("Gathering") and "Taking notes on Liverpool" in steps and "Taking notes on Tottenham" in steps and steps[-1] == "Writing the verdict"
+    assert all(x <= 61 for x in wired["clock"].slept)
+    latest = await match_brief.latest(7)
+    assert latest["notes"] == "n" and latest["outdated"] is True                                                         # a stored answer without the style mark is from the price-based version
+
+
+@pytest.mark.asyncio
+async def test_an_answer_with_errors_is_rewritten_once_and_kept_only_if_better(wired):
+    replies = ["1. Hurt D out - keeps a home win alive.\nThey drew 7-7.", "1. Hurt D out - keeps the draw alive."]
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        if body["messages"][0]["content"] == match_brief.READER_SYSTEM:
+            text = "FOLLOWUPS:\nNOTES:\n- x [1]"
+        else:
+            seen.append(body["messages"][1]["content"])
+            text = replies[len(seen) - 1]
+        return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}, "finish_reason": "stop"}], "usage": {"total_tokens": 900}})
+    wired["groq"]._transport = httpx.MockTransport(handler)
+    out = await match_brief.run_ask(7)
+    assert len(seen) == 2 and "7-7" in seen[1] and "cannot be what keeps the home win alive" in seen[1] and out["answer"].startswith("1. Hurt D out - keeps the draw alive.")
+    assert not any("wrong way round" in w or "scores" in w for w in out["warnings"])
+    seen.clear()
+    replies[1] = replies[0] + " And 8-8."                                       # the rewrite is worse: the first stays, with its errors named
+    out = await match_brief.run_ask(7)
+    assert "8-8" not in out["answer"] and any("wrong way round" in w for w in out["warnings"]) and any("7-7" in w for w in out["warnings"])
 
 
 @pytest.mark.asyncio
@@ -426,12 +575,12 @@ async def test_run_ask_survives_a_failed_page_read_and_a_reader_without_followup
 
     def reader_then_writer(req):
         calls["n"] += 1
-        text = "NOTES:\n- nothing much\n" if calls["n"] == 1 else WRITER_REPLY
+        text = "NOTES:\n- nothing much\n" if calls["n"] < 3 else WRITER_REPLY
         return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}}], "usage": {"total_tokens": 900}})
     wired["groq"]._transport = httpx.MockTransport(reader_then_writer)
     out = await match_brief.run_ask(7)
-    assert out["pages_read"] == 0 and out["followups"] == [] and any("500" in e for e in out["search_errors"]) and out["answer"].endswith("[2]")
-    assert len(wired["searches"]) == 6                                                  # no follow-up searches
+    assert out["pages_read"] == 0 and out["followups"] == [] and any("500" in e for e in out["search_errors"]) and out["answer"].startswith("**Team news**")
+    assert len(wired["searches"]) == 7                                                  # no follow-up searches
 
 
 @pytest.mark.asyncio
@@ -504,7 +653,7 @@ async def test_background_job_reports_progress_and_the_result(wired):
 @pytest.mark.asyncio
 async def test_api_endpoints(wired, monkeypatch):
     p = await brief_api.prompt(7)
-    assert p["prompt"].startswith("I am judging how hard") and "Liverpool" in p["facts"] and p["chars"] == len(p["prompt"])
+    assert p["prompt"].startswith("I want to understand how hard") and "Liverpool" in p["facts"] and p["chars"] == len(p["prompt"])
     assert await brief_api.ask(brief_api.MatchBody(matchup_id=7)) == {"state": "running"}
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as e:
@@ -582,9 +731,9 @@ def test_clean_answer_normalises_citation_brackets():
     assert match_brief.clean_answer("Out: Van Dijk【5】 and Endo【9†L1-L3】; see 【FACTS】.") == "Out: Van Dijk[5] and Endo[9]; see (facts)."
     assert match_brief.clean_answer("Check lineups【NOTE [11]】 and the signals【UNCERTAINTY SIGNALS】.") == "Check lineups[11] and the signals(facts)."
     assert match_brief.clean_answer("plain [2] stays") == "plain [2] stays"
-    assert "58 matches" in match_brief.SYNTH_SYSTEM and "58 matches" in match_brief.TASK
-    assert "START EVERY BULLET WITH THE TEAM" in match_brief.READER_SYSTEM and "ALL eleven names" in match_brief.READER_SYSTEM and "**Check before kickoff**" in match_brief.SYNTH_SYSTEM
-    assert "(inference)" in match_brief.SYNTH_SYSTEM and "EARLIER game" in match_brief.READER_SYSTEM and "do not search for those" in match_brief.READER_SYSTEM
+    assert "NEVER mention odds" in match_brief.SYNTH_SYSTEM and "**Still unknown**" in match_brief.SYNTH_SYSTEM
+    assert "about ONE club" in match_brief.READER_SYSTEM and "PROVIDER LIST CHECK" in match_brief.READER_SYSTEM and "never his own team's win" in match_brief.SYNTH_SYSTEM
+    assert "(inference)" in match_brief.SYNTH_SYSTEM and "EARLIER game" in match_brief.READER_SYSTEM
 
 
 @pytest.mark.asyncio
@@ -594,13 +743,13 @@ async def test_an_empty_reply_is_retried_once_with_light_reasoning(wired):
     def handler(req):
         body = json.loads(req.content)
         seen.append(body["reasoning_effort"])
-        if body["reasoning_effort"] == "medium":
+        if body["messages"][0]["content"] == match_brief.SYNTH_SYSTEM and len(seen) == 3:
             return httpx.Response(200, json={"choices": [{"message": {"content": None}, "finish_reason": "length"}], "usage": {"total_tokens": 2200}})
         return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "FOLLOWUPS:\nNOTES:\n- x" if len(seen) < 3 else WRITER_REPLY}}], "usage": {"total_tokens": 900}})
     wired["groq"]._transport = httpx.MockTransport(handler)
     out = await match_brief.run_ask(7)
-    assert seen == ["low", "medium", "low"] and out["answer"].startswith("**Team news**")      # reader low; writer medium came back empty, retried low
-    assert (await wired["gl"].snapshot())["used"] == 3
+    assert seen == ["low"] * 4 and out["answer"].startswith("**Team news**")      # two notes calls; the verdict came back empty and was asked again
+    assert (await wired["gl"].snapshot())["used"] == 4
 
 
 @pytest.mark.asyncio
@@ -619,12 +768,13 @@ async def test_only_the_latest_answer_per_match_is_kept(wired, monkeypatch):
 async def test_a_run_warns_when_the_answer_quotes_stats_the_tool_never_supplied(wired):
     def handler(req):
         wired["chats"].append(json.loads(req.content))
-        text = READER_REPLY if len(wired["chats"]) == 1 else "**Key absentees**\n- Unai Egiluz: 1 200 min this season, rating 6.5 [1]"
+        text = READER_REPLY if len(wired["chats"]) < 3 else "**Key absentees**\n- Unai Egiluz: 1 200 min this season, rating 6.5 [1]"
         return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": text}}], "usage": {"total_tokens": 900}})
     wired["groq"]._transport = httpx.MockTransport(handler)
     out = await match_brief.run_ask(7)
-    assert len(out["warnings"]) == 1 and "1 200 min, rating 6.5" in out["warnings"][0] and "unreliable" in out["warnings"][0]
-    assert "contain NO season statistics for any absentee" in wired["chats"][1]["messages"][1]["content"]       # the model had been told there were none
+    w = [x for x in out["warnings"] if "season statistics" in x]
+    assert len(w) == 1 and "1 200 min, rating 6.5" in w[0] and "unreliable" in w[0]
+    assert "contain NO season statistics for any absentee" in wired["chats"][2]["messages"][1]["content"]       # the model had been told there were none
 
 
 @pytest.mark.asyncio
@@ -657,21 +807,22 @@ async def test_stale_team_news_is_refreshed_before_the_facts_are_built(wired, mo
 
 
 @pytest.mark.asyncio
-async def test_a_cut_off_verdict_is_written_again_with_light_reasoning(wired):
+async def test_a_cut_off_verdict_is_written_again_with_light_reasoning(wired, monkeypatch):
+    monkeypatch.setattr(match_brief.settings, "groq_reasoning", "medium")
     seen = []
 
     def handler(req):
         body = json.loads(req.content)
         seen.append(body["reasoning_effort"])
-        if len(seen) == 1:
+        if len(seen) <= 2:
             return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "FOLLOWUPS:\nNOTES:\n- x"}, "finish_reason": "stop"}], "usage": {"total_tokens": 800}})
-        if len(seen) == 2:                                           # the writer, medium reasoning: cut off mid-sentence
+        if len(seen) == 3:                                           # the writer, medium reasoning: cut off mid-sentence
             return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "**Verdict** it is hard because"}, "finish_reason": "length"}], "usage": {"total_tokens": 2200}})
         return httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": WRITER_REPLY}, "finish_reason": "stop"}], "usage": {"total_tokens": 1500}})
     wired["groq"]._transport = httpx.MockTransport(handler)
     steps = []
     out = await match_brief.run_ask(7, lambda step, detail="": steps.append(detail))
-    assert seen == ["low", "medium", "low"] and out["answer"].startswith("**Team news**") and out["warnings"] == []
+    assert seen == ["low", "low", "medium", "low"] and out["answer"].startswith("**Team news**") and not any("cut off" in w for w in out["warnings"])
     assert any("cut off" in d for d in steps)
     # still cut off after the retry: the answer is shown with a visible warning
     seen.clear()
