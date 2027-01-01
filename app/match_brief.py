@@ -523,7 +523,8 @@ def unsupported_shares(answer: str, known: str) -> list[str]:
 
 def drop_labels(text: str) -> str:
     """The names of the FACTS lines, when the model cites them like a source."""
-    return re.sub(r" ?[\[(](?:see )?(?:WHAT WEIGHS ON EACH TEAM|RECORDS COMPARED|POINTS FROM THE STATISTICS|ON BALANCE|PERFORMANCE)[\])]", "", text)
+    text = re.sub(r" ?[\[(](?:see )?(?:WHAT WEIGHS ON EACH TEAM|WHAT MAKES IT A TOUGH CALL|RECORDS COMPARED|POINTS FROM THE STATISTICS|ON BALANCE|PERFORMANCE)[\])]", "", text)
+    return re.sub(r"(?<=[\w)\]%*]) +(?=[.,;](?:\s|$))", "", text)
 
 
 def tidy_emphasis(text: str) -> str:
@@ -610,8 +611,8 @@ def backwards_reasons(answer: str, pack: dict) -> list[str]:
     return bad
 
 
-def form_balance(pack: dict) -> str:
-    """Who is ahead on results alone, measure by measure, so that the verdict cannot invent doubt the record does not show."""
+def _record_rows(pack: dict) -> list[tuple]:
+    """The measures on which both sides' records can be compared: (name, home value, away value, format); higher is better."""
     m, rows = pack["match"], []
     t = (((pack.get("context") or {}).get("situation") or {}).get("table")) or {}
     ppg = [(t.get(x) or {}).get("points") / t[x]["played"] if (t.get(x) or {}).get("played") and (t.get(x) or {}).get("points") is not None else None for x in ("home", "away")]
@@ -625,6 +626,12 @@ def form_balance(pack: dict) -> str:
     seasons = [((pack.get("performance") or {}).get(x) or {}).get("season") for x in ("home", "away")]
     if all(seasons) and seasons[0]["league_id"] == seasons[1]["league_id"]:
         rows.append(("xG created minus allowed a game this season", *((s["xgf"] - s["xga"]) / s["xg_games"] for s in seasons), "{:+.2f}"))
+    return rows
+
+
+def form_balance(pack: dict) -> str:
+    """Who is ahead on results alone, measure by measure, so that the verdict cannot invent doubt the record does not show."""
+    m, rows = pack["match"], _record_rows(pack)
     if not rows:
         return ""
     lead = {m["home"]: sum(1 for r in rows if r[1] > r[2]), m["away"]: sum(1 for r in rows if r[2] > r[1])}
@@ -712,7 +719,11 @@ def _missing(pack: dict, side: str) -> dict | None:
 
 def _change_text(pack: dict) -> str:
     c = [(x, y) for x in ("home", "away") for y in (pack.get("article_changes") or {}).get(x) or []]
-    name = lambda x, y: f"{y['name']} of {pack['match'][x]} {y['cite']}"
+    squads = ((pack.get("context") or {}).get("research") or {}).get("squads") or {}
+
+    def name(x, y):
+        row = next((r for r in team_research.absentee_rows([{"player_id": None, "name": y["name"]}], squads.get(x) or []) if r.get("minutes_share") is not None), None)
+        return f"{y['name']} of {pack['match'][x]} {y['cite']}" + (f" ({row['minutes_share'] * 100:.0f}% of the minutes)" if row else "")
     added, back = [name(x, y) for x, y in c if y["kind"] == "out" and not y["listed"]], [name(x, y) for x, y in c if y["kind"] == "back"]
     return ("; counted from the articles, not on BSD's list: " + ", ".join(added) if added else "") + ("; not counted, back according to the articles: " + ", ".join(back) if back else "")
 
@@ -892,6 +903,113 @@ def ensure_affected(answer: str, pack: dict) -> str:
     return (answer[: at.start()].rstrip() + "\n\n" + line + "\n\n" + answer[at.start():]) if at else answer.rstrip() + "\n\n" + line
 
 
+STRENGTH = {3: "strong", 2: "medium", 1: "weak"}
+NO_FACTOR = "no clear factor"
+
+
+def tough_factors(pack: dict) -> list[dict]:
+    """What in the data speaks against an easy call, strongest first: {label, points 1-3, text}. The sizes are this tool's own judgement and have not been
+    checked against past rounds. Nothing here knows why a bookmaker chose the match."""
+    m, out = pack["match"], []
+    add = lambda label, points, text: out.append({"label": label, "points": points, "text": text})
+    rows = _record_rows(pack)
+    ahead = {"home": [r[0] for r in rows if r[1] > r[2]], "away": [r[0] for r in rows if r[2] > r[1]]}
+    h, a = len(ahead["home"]), len(ahead["away"])
+    better = "home" if h > a else "away" if a > h else None                     # the side with the better record on most measures
+    if len(rows) >= 3 and (better is None or min(h, a)):
+        short = lambda x: ", ".join(re.sub(r"^points from .*last five at home.*", "home and away run", n).replace(" this season", "") for n in ahead[x]) or "nothing"
+        add("evenly matched teams", 3 if h == a else 2, f"the records are split: {m['home']} is ahead on {short('home')}; {m['away']} on {short('away')}")
+    miss = {x: _missing(pack, x) for x in ("home", "away")}
+    if all(miss.values()):
+        lost = {x: miss[x]["out"]["sum"] for x in miss}
+        row = next((r for r in burdens(pack) if r["what"] == "players missing"), {})
+        if better and row.get("more") == better:
+            add("absences in the stronger team", 3 if lost[better] >= 1.5 else 2, f"{m[better]} has the better record on most measures but misses more: {', '.join(miss[better]['out']['names'] + miss[better]['unsure']['names'])}")
+        unsure = [(nm, x) for x in miss for nm in miss[x]["unsure"]["names"]]
+        big = max((miss[x]["unsure"]["sum"] for x in miss), default=0)
+        if unsure and big >= 0.5:
+            add("doubt over key players", 3 if row.get("depends") and big >= 0.75 else 2, "not settled yet: " + ", ".join(f"{nm} ({m[x]})" for nm, x in unsure[:4]))
+    pts = [x.split(" -> ")[0] for x in performance_points(pack) if re.search(r"xG|chances", x)]
+    if pts:
+        add("results that mislead", 2 if len(pts) >= 2 else 1, "; ".join(pts[:2]))
+    hv, av = _entries(pack, "home")[1], _entries(pack, "away")[1]
+    if better and len(hv) == len(av) == 5:
+        ph, pa = team_research.points(hv), team_research.points(av)
+        if better == "away" and (ph >= 8 or pa <= 6):
+            add("home advantage against the better team", 3 if ph >= 8 and pa <= 6 else 2, f"{m['away']} has the better record on most measures but took {pa} points from its last five away; {m['home']} took {ph} from its last five at home")
+        elif better == "home" and pa >= 9:
+            add("strong visitors", 2, f"{m['home']} has the better record on most measures, but {m['away']} took {pa} points from its last five away")
+    s = {x: ((pack.get("performance") or {}).get(x) or {}).get("season") for x in ("home", "away")}
+    if all(s.values()) and all(x.get("drawn") is not None and x["played"] >= 8 for x in s.values()):
+        share = sum(x["drawn"] for x in s.values()) / sum(x["played"] for x in s.values())
+        if share >= 0.32:                                                       # about one league match in four is drawn; a season's sample is small
+            add("teams that draw often", 3 if share >= 0.44 else 2 if share >= 0.37 else 1, " and ".join(f"{m[x]} drew {s[x]['drawn']} of {s[x]['played']} league games" for x in s))
+    games = list({(x, e["date"], e["opponent"]): e for x in ("home", "away") for part in _entries(pack, x) for e in part}.values())
+    close = sum(1 for e in games if abs(int(e["score"].split("-")[0]) - int(e["score"].split("-")[1])) <= 1)
+    if len(games) >= 10 and close / len(games) >= 0.8:
+        add("tight games", 1, f"{close} of the {len(games)} recent games listed for the two teams were drawn or decided by one goal")
+    sch = (((pack.get("context") or {}).get("situation") or {}).get("schedule")) or {}
+    soon = [(x, f) for x in ("home", "away") for f in ((sch.get(x) or {}).get("next") or [])[:1] if f["days"] <= 4.5 and f["competition"] != "league"]
+    if soon:
+        add("rotation risk", 1, "; ".join(f"{m[x]} plays {f['opponent']} [{f['competition']}] {f['days']:.0f} days later".replace("[", "(").replace("]", ")") for x, f in soon))
+    return sorted(out, key=lambda r: -r["points"])
+
+
+def _top_factors(rows: list[dict]) -> list[str]:
+    """The labels that may head the answer: the strongest, and any equally strong one. A weak factor alone explains nothing."""
+    top = max((r["points"] for r in rows), default=0)
+    return [r["label"] for r in rows if r["points"] == top] if top >= 2 else [NO_FACTOR]
+
+
+def tough_facts(pack: dict) -> str:
+    rows = tough_factors(pack)[:5]
+    if not rows and not _record_rows(pack):
+        return ""
+    return ("WHAT MAKES IT A TOUGH CALL (worked out by the tool, strongest first): " + ("; ".join(f"{i}. {r['label'].upper()} ({STRENGTH[r['points']]}): {r['text']}" for i, r in enumerate(rows, 1)) or "nothing found")
+            + (". Nothing strong: the FACTOR is NO CLEAR FACTOR." if _top_factors(rows) == [NO_FACTOR] else "."))
+
+
+def tough_section(pack: dict) -> str:
+    """The same factors shown under the answer, with what is and is not known about the bookmaker's choice."""
+    rows = tough_factors(pack)[:5]
+    if not rows and not _record_rows(pack):
+        return ""
+    return "\n".join(["### What makes it a tough bet", "Factors found by the tool, not by the AI, strongest first. The bookie does not say why it picks a match, so the link to the jackpot is a reading of the data and not a fact.",
+                      *(f"- **{r['label'][0].upper() + r['label'][1:]} ({STRENGTH[r['points']]}).** {r['text'][0].upper() + r['text'][1:]}." for r in rows),
+                      *(["- **No clear factor.** Nothing strong in this data explains why the match would be a tough bet."] if _top_factors(rows) == [NO_FACTOR] else [])])
+
+
+TOUGH = re.compile(r"^[ \t#*]*Why the bookie\b[^\n:]*:?[ \t*]*(?P<who>[^\n]*?)(?:\*\*|\s[-–—]\s|$)(?P<why>.*(?:\n(?![ \t]*(?:\*\*|#|\d+[.)]))[^\n]*)*)", re.I | re.M)
+
+
+def tough_problems(answer: str, pack: dict) -> list[str]:
+    """The part must be there and name the strongest factor the tool found; another one needs a cited article."""
+    if not tough_facts(pack):
+        return []                                                               # nothing to compare, so nothing to ask for
+    allowed = _top_factors(tough_factors(pack))
+    x = TOUGH.search(answer)
+    if not x or len(x["why"].strip()) < 40:
+        return [f"the part '**Why the bookie may see a tough bet: {allowed[0].upper()}**' is missing"]
+    if not any(f in x["who"].lower() for f in allowed) and not re.search(r"\[\d{1,2}\]", x["why"]):
+        return [f"the factor in 'Why the bookie may see a tough bet' must be {' or '.join(f.upper() for f in allowed)}, the strongest in WHAT MAKES IT A TOUGH CALL"]
+    return []
+
+
+def ensure_tough(answer: str, pack: dict) -> str:
+    """The tool's own line when the model left the part out."""
+    x = TOUGH.search(answer)
+    if x and len(x["why"].strip()) >= 40:
+        return answer
+    rows = tough_factors(pack)
+    if not rows and not _record_rows(pack):
+        return answer
+    answer, top = TOUGH.sub("", answer), _top_factors(rows)[0]
+    text = "nothing strong in the data explains it" if top == NO_FACTOR else next(r["text"] for r in rows if r["label"] == top)
+    line = f"**Why the bookie may see a tough bet: {top}** - worked out by the tool, as the AI did not say: {text}."
+    at = re.search(r"^[ \t#*]*(?:Why it is hard|What still leaves)", answer, re.I | re.M)
+    return (answer[: at.start()].rstrip() + "\n\n" + line + "\n\n" + answer[at.start():]) if at else answer.rstrip() + "\n\n" + line
+
+
 def absentee_section(pack: dict, docs: list[dict] | None = None) -> str:
     """The full absence list shown under the verdict, written by this code: BSD's status, how key the player is, and which articles name him."""
     n = pack.get("news")
@@ -949,6 +1067,8 @@ def render_facts(pack: dict, compact: bool = False, docs: list[dict] | None = No
         L.append(form_balance(pack))
     if burden_facts(pack):
         L.append(burden_facts(pack))
+    if tough_facts(pack):
+        L.append(tough_facts(pack))
     L.extend(_reading_lines(pack) if docs is not None else _performance_lines(pack, compact))
     pts = performance_points(pack)
     if pts:
@@ -959,7 +1079,7 @@ def render_facts(pack: dict, compact: bool = False, docs: list[dict] | None = No
     return "\n".join(L)
 
 
-NO_MARKET = ("Do NOT use or mention odds, prices, probabilities, bookmakers, handicaps, betting markets, tips or predictions from betting sites: I already have those and they add nothing here.")
+NO_MARKET = ("Do NOT use or mention odds, prices, probabilities, bookmakers, handicaps, betting markets, tips or predictions from betting sites: I already have those and they add nothing here. The one exception is the question below about why the bookmaker may see a tough bet, and even there without odds or prices.")
 
 TASK = f"""Task: tell me how hard this match is to call and why, purely from team news, performances and form.
 {NO_MARKET}
@@ -971,6 +1091,7 @@ For EACH team (home side first):
 4. MOTIVATION AND ROTATION: what is at stake, games close to this one, players being rested, pressure on or change of the manager.
 Finish with a VERDICT: how hard the match is to call and the 3 to 5 biggest reasons, ranked, each resting on a named player, a result or a pattern in the form, and each saying which result it keeps alive (home win / draw / away win). If the evidence points clearly to one side, say that instead of forcing doubt.
 Right after the verdict, say WHICH TEAM IS MORE NEGATIVELY AFFECTED going into this match, or that it is about equal: weigh the players missing and how key they are, rest, form, the home or away run and the performances, say whether it is mainly team news or mainly form, and give the strongest point the other way.
+Then say WHY THE BOOKMAKER MAY SEE A TOUGH BET (this match is in its jackpot, presumably because many people get it wrong). Name the one factor it is probably relying on, what most people will see in this match at first sight, and what they are likely to miss. This is the only place where the bookmaker may be mentioned, still without odds or prices. Nobody outside knows its real reasons, so mark it as your reading; if nothing explains it, say so.
 Rules: name the outlet and date for anything from the web, and mark your own inference as inference. Do not invent facts, quotes or statistics; if you cannot find something, say so. No pick and no certainty."""
 
 
@@ -991,7 +1112,7 @@ def round_prompt(blocks: list[str], label: str | None, guide: str = "") -> str:
             "For each club, get the news from its own country's national and local media in the local language (name the outlet and date), not only English-language sources.\n\n" + body +
             f"\n\nTask: for EACH match give a short entry (about 150 words) with a difficulty rating (low / medium / high) purely from team news, performances and form. {NO_MARKET} "
             "Cover for each team: who is out, doubtful or back (confirmed by the club or only reported) and how key they are; how the last five games were won or lost, overall and at home (home side) or away (visitors), "
-            "and against what opposition; motivation and rotation. Say which team is more negatively affected (absences, rest, form), or that it is about equal, and why. Then the main reasons the match is hard to call, each naming the result it keeps alive. Then list the matches from hardest to easiest to call. "
+            "and against what opposition; motivation and rotation. Say which team is more negatively affected (absences, rest, form), or that it is about equal, and why. Name the one factor the bookmaker is probably relying on to make it a tough jackpot match (your reading, without odds; say so if nothing explains it). Then the main reasons the match is hard to call, each naming the result it keeps alive. Then list the matches from hardest to easiest to call. "
             "Name an outlet and date for anything from the web and mark inference as inference. Do not invent facts; say when you cannot find something. Give no picks and no certainty.")
 
 
@@ -1009,9 +1130,10 @@ MAX_SHARED = 4            # match previews
 MAX_READ = 4              # pages read in full for each club
 FOLLOWUPS = 2             # per club
 READER_CHARS = 11000
-SYNTH_CHARS = 12350
+SYNTH_CHARS = 12200
 FACTS_CAP = 8000          # the tool's own data in the final prompt; longer text is re-rendered compactly
 NOTES_CAP = 3000
+WRITER_TOKENS = 1550      # room for the answer; live answers used 900-1,200
 UNREADABLE = ("youtube.com", "youtu.be", "/video/", "/videos/", "/watch", "facebook.com", "instagram.com", "tiktok.com")
 
 # Sentences about prices and betting: cut from the articles before the model reads them, and from its answer.
@@ -1035,6 +1157,21 @@ def strip_market(text: str) -> tuple[str, int]:
         if re.sub(r"^[\s\-*•\d.)]+|\*\*[^*]*\*\*|[\s:*\-–—]+", "", rest):
             out.append(rest)
     return "\n".join(out), removed
+
+
+PRICE = re.compile(r"\bpinnacle\b|(?<!transfer )\bmarkets?\b|\bodds\b|\bhandicaps?\b|\b(?:implied|fair|win(?:ning)?) (?:probabilit|price)|\bprobabilit|\d ?% (?:chance|probability)|\bsteam move|\bpolymarket\b|\boverround\b|\bpriced\b|\b(?:over|under) \d\.5\b", re.I)
+
+
+def strip_answer(text: str) -> tuple[str, int]:
+    """strip_market for the finished answer: the part about the bookie may name the bookie and the jackpot, but no price either."""
+    x = TOUGH.search(text)
+    if not x:
+        return strip_market(text)
+    (a, na), (b, nb) = strip_market(text[: x.start()]), strip_market(text[x.end():])
+    part = re.sub(r"\bthe (?:betting )?market(?= (?:is )?(?:uncertain|unsure|unclear|hard|difficult|open|split)\b)", "the outcome", x.group(0).rstrip(), flags=re.I)
+    parts = re.split(r"(?<=[.!?;])\s+", part)
+    keep = [p for p in parts if not PRICE.search(p)]
+    return a + " ".join(keep) + x.group(0)[len(part):] + b, na + nb + len(parts) - len(keep)
 
 
 def preferred_domains() -> list[str]:
@@ -1110,10 +1247,11 @@ READER_SYSTEM = ("You read football news about ONE club, named TEAM, before its 
 
 SYNTH_SYSTEM = ("You explain why ONE football match is hard to call, using ONLY three things: team news, performances and form. You receive FACTS (each side's absentees with their season importance, last five games overall "
                 "and last five at home or away with how each was decided and its xG, PERFORMANCE statistics, table, rest days), NOTES taken from articles about each club, and SOURCES with dates. The reader already knows every price: "
-                "NEVER mention odds, prices, probabilities, bookmakers, handicaps, markets, betting or jackpots.\n"
-                "Answer in AT MOST 500 words, in exactly this structure:\n"
+                "NEVER mention odds, prices, probabilities, handicaps or markets, and name the bookie, betting or jackpots ONLY in the part about the bookie.\n"
+                "Answer in AT MOST 560 words, in exactly this structure:\n"
                 "**Verdict** - two sentences: how hard the match is to call (very hard / hard / fairly clear) and the main reason. Start from RECORDS COMPARED: if one team is ahead (or ahead or level) on every measure, name it as the stronger side and call the match 'fairly clear' unless its own absentees are clearly heavier; injuries of the weaker side make it clearer, not harder. Do not force doubt.\n"
                 "**More negatively affected: TEAM NAME** (or **More negatively affected: about equal**) - two or three sentences: which team has more against it going into this match, and why. Follow ON BALANCE in WHAT WEIGHS ON EACH TEAM; name the other team only if the NOTES have news that list lacks (a listed player back, a doubtful one ruled out, another absence), and cite it [n]. Say which players or results weigh most, whether it is mainly team news, mainly form or both (the FACTS line says which), and the strongest point the other way. This is about what hurts a team, not about who wins.\n"
+                "**Why the bookie may see a tough bet: FACTOR** - three or four sentences. The bookie put this match in its jackpot, presumably because many people get it wrong. FACTOR is the first one in WHAT MAKES IT A TOUGH CALL, or an equally strong one; another only for cited news. Say what most people will see in this match at first sight, what they are likely to miss, and how the FACTOR turns that into a tough bet here, with a name or result from the FACTS. Write 'probably': nobody outside knows the bookie's reasons. With NO CLEAR FACTOR, say that nothing here explains it.\n"
                 "**Why it is hard to call** (when the verdict is 'fairly clear', title this part **What still leaves it open** instead) - 2 to 4 numbered reasons, most important first, no padding with minor absentees; at least one from the form, the performance statistics or the home/away record. Each rests on a named player, a result or a counted pattern from the form, says why it matters in THIS match, and ends with the result it keeps alive (home win / draw / away win). "
                 "POINTS FROM THE STATISTICS are ready-made reasons: take the one or two that matter most, put them in your own words and keep the outcome each one gives; build no other reason on xG, ratings or averages. If neither RECORDS COMPARED nor the articles have a regular out for a team, its absentees are not a reason and never 'key'. Who is ahead on a measure is written in RECORDS COMPARED: copy it. Get the direction right: a player missing weakens HIS OWN team, so it keeps the draw or the OPPONENT's win alive, never his own team's win. A reason must say why the stronger side may NOT win; a fact that favours it belongs in the verdict.\n"
                 "**Team news: HOME TEAM NAME** - at most 6 bullets in the order the FACTS list the players (the first ones matter most; never skip one with a quarter or more of the team's minutes, and say if the articles expect him back): name, out / doubtful / back, reason, how key he is (FACTS numbers), and how it is known: (confirmed), (reported), (sources disagree) or (BSD list only). Use no other label. End with its [n]; a bullet without one must be (BSD list only). Leave out anything the NOTES call (unverified), and write no filler bullets.\n"
@@ -1419,27 +1557,27 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
             full_notes = "\n\n".join(f"#### {m[side]}\n{notes_by[side]}" for side in ("home", "away"))
             step_name[0] = "Writing the verdict"
             progress(step_name[0])
-            room = min(SYNTH_CHARS, (llm.client.tpm - 1700 - 60) * 3 - len(SYNTH_SYSTEM))          # a lower GROQ_TPM shortens the message instead of stopping the run
+            room = min(SYNTH_CHARS, (llm.client.tpm - WRITER_TOKENS - 60) * 3 - len(SYNTH_SYSTEM))          # a lower GROQ_TPM shortens the message instead of stopping the run
             used = _cited(notes) | {d["n"] for d in follow_docs}
             ask = synth_message(facts, notes, [d for d in all_docs if d["n"] in used] or all_docs, follow_docs, room)
             known = "\n".join([facts] + [f"{d['title']} {d['page'] or ''} {d['content']}" for d in all_docs] + [team_research.game_line(e) for x in ("home", "away") for part in _entries(pack, x) for e in part])
 
             def problems(text):
-                return (affected_problems(text, pack) + one_team_left_out(text, pack) + [f"season statistic not in the FACTS: {x}" for x in unsupported_stats(text, facts)] + [f"score found in none of the sources: {x}" for x in unsupported_scores(text, known)]
+                return (affected_problems(text, pack) + tough_problems(text, pack) + one_team_left_out(text, pack) + [f"season statistic not in the FACTS: {x}" for x in unsupported_stats(text, facts)] + [f"score found in none of the sources: {x}" for x in unsupported_scores(text, known)]
                         + [f"share or total found in none of the sources, never add players together: {x}" for x in unsupported_shares(text, known)]
                         + [f"number found in none of the sources, copy numbers and never calculate them: {x}" for x in unsupported_decimals(text, known)]
                         + wrong_comparisons(text, pack, known) + false_margin_claims(text, pack) + backwards_reasons(text, pack) + [f"this player is at the other club: {x}" for x in fix_team_sections(text, pack)[1]])
-            out = await _chat(SYNTH_SYSTEM, ask, max_tokens=1700, temperature=0.2, reasoning=settings.groq_reasoning)
+            out = await _chat(SYNTH_SYSTEM, ask, max_tokens=WRITER_TOKENS, temperature=0.2, reasoning=settings.groq_reasoning)
             if out.get("truncated") and settings.groq_reasoning != "low":      # cut off (reasoning used the budget): once more with light reasoning
                 progress(step_name[0], "the first attempt was cut off; trying again")
-                out = await _chat(SYNTH_SYSTEM, ask, max_tokens=1700, temperature=0.2, reasoning="low")
+                out = await _chat(SYNTH_SYSTEM, ask, max_tokens=WRITER_TOKENS, temperature=0.2, reasoning="low")
             wrong = problems(clean_answer(out["text"]))
             if wrong and not out.get("truncated"):          # one rewrite with the errors this code found; kept only if it has fewer
                 step_name[0] = "Correcting the verdict"
                 progress(step_name[0], f"{len(wrong)} error(s) found by the tool's checks")
                 try:
                     tail = "\n\nYour first attempt had these errors; write the whole answer again without them:\n- " + "\n- ".join(x[:160] for x in wrong[:5])
-                    second = await _chat(SYNTH_SYSTEM, ask[: room - len(tail)] + tail if len(ask) + len(tail) > room else ask + tail, max_tokens=1700, temperature=0.2, reasoning="low")
+                    second = await _chat(SYNTH_SYSTEM, ask[: room - len(tail)] + tail if len(ask) + len(tail) > room else ask + tail, max_tokens=WRITER_TOKENS, temperature=0.2, reasoning="low")
                     if not second.get("truncated") and len(problems(clean_answer(second["text"]))) < len(wrong):
                         out = second
                 except AiError as exc:
@@ -1447,7 +1585,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         finally:
             llm.client.on_wait = None
         usage.update(writer=out.get("usage"), style=STYLE)
-        verdict, cut = strip_market(clean_answer(out["text"]))
+        verdict, cut = strip_answer(clean_answer(out["text"]))
         verdict = re.sub(r" ?\[(?:FA|F|FACTS?)\](?: ?\(derived from[^)]*\))?", "", verdict)
         verdict = tidy_emphasis(drop_labels(verdict))
         verdict, moved = fix_team_sections(verdict, pack, all_docs)
@@ -1455,7 +1593,9 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         if cut or moved:
             logger.info("removed from the answer for %s: %s betting sentence(s), wrong-club lines %s", matchup_id, cut, moved)
         warnings.extend("check the AI's view of the more affected team: " + x for x in affected_problems(verdict, pack) if affected_side(verdict, pack))
-        verdict = ensure_affected(verdict, pack)
+        if TOUGH.search(verdict):
+            warnings.extend("check the part about the bookie: " + x for x in tough_problems(verdict, pack))
+        verdict = ensure_tough(ensure_affected(verdict, pack), pack)
         fake = unsupported_stats(verdict, facts)
         unsure = [x for x in moved if x.endswith(("squad data)", "no article given)"))]
         if unsure:
@@ -1473,7 +1613,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
             warnings.append("the answer quotes numbers found in none of its sources (" + ", ".join(made_up[:6]) + ")")
         warnings.extend("wrong claim in the answer: " + x for x in false_margin_claims(verdict, pack) + wrong_comparisons(verdict, pack, known))
         warnings.extend("a reason in the answer is the wrong way round: " + x for x in backwards_reasons(verdict, pack))
-        answer = "\n\n".join(x for x in (verdict.strip(), burden_section(pack), absentee_section(pack, all_docs), performance_section(pack), form_section(pack)) if x)
+        answer = "\n\n".join(x for x in (verdict.strip(), burden_section(pack), tough_section(pack), absentee_section(pack, all_docs), performance_section(pack), form_section(pack)) if x)
         cited = _cited(verdict)
         sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
                    for d in all_docs]

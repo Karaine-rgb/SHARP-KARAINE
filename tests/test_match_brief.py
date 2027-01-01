@@ -444,7 +444,7 @@ def test_messages_respect_the_size_caps():
     assert len(msg) <= 11000 and msg.startswith("TEAM: Liverpool\nMATCH: Liverpool (home) vs Tottenham (away)") and "[1] " in msg and "PROVIDER LIST of Liverpool's absentees: Hurt D (injured, Knee)" in msg
     # the biggest prompts fit under the per-minute pace (7,600 of Groq's 8,000), so no call can be refused as too large
     assert llm.estimate_tokens(match_brief.READER_SYSTEM, "x" * match_brief.READER_CHARS) + 1500 <= 7600
-    assert llm.estimate_tokens(match_brief.SYNTH_SYSTEM, "x" * match_brief.SYNTH_CHARS) + 1700 <= 7600
+    assert llm.estimate_tokens(match_brief.SYNTH_SYSTEM, "x" * match_brief.SYNTH_CHARS) + match_brief.WRITER_TOKENS <= 7600
     big = match_brief.synth_message("F" * 5000, "N" * 4000, docs, docs[:3], 9000)
     assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("how hard is this match to call, and why?")
     small = match_brief.synth_message("facts", "", docs[:2], [], 15000)
@@ -1148,7 +1148,7 @@ def test_changes_the_articles_confirm_are_counted():
     row = match_brief.burdens({**p, "article_changes": got})[0]
     assert "Liverpool 0.0 v Tottenham 1.7 (Abel Bretones, Enzo Boyomo)" in before
     assert "Liverpool 1.0 (Adrien Truffert) v Tottenham 1.8 (Jo\u00e3o Gomes, Enzo Boyomo)" in row["text"]
-    assert "not on BSD's list: Adrien Truffert of Liverpool [9][12], Jo\u00e3o Gomes of Tottenham [13][16]; not counted, back according to the articles: Abel Bretones of Tottenham [14]" in row["text"]
+    assert "not on BSD's list: Adrien Truffert of Liverpool [9][12] (100% of the minutes), Jo\u00e3o Gomes of Tottenham [13][16] (100% of the minutes); not counted, back according to the articles: Abel Bretones of Tottenham [14]" in row["text"]
     both = {**notes, "away": "- Abel Bretones \u2013 fit [14]\n- Abel Bretones \u2013 out, confirmed [15]\n- Boyomo \u2013 doubtful [2]"}
     assert match_brief.article_changes(p, both)["away"] == [] and match_brief.article_changes(p, {}) == {"home": [], "away": []}
     # news already counted is no reason to go against the balance
@@ -1168,3 +1168,75 @@ def test_whose_form_is_worse_is_checked_in_the_line():
 
 def test_names_of_the_tools_own_lines_are_not_shown_as_sources():
     assert match_brief.drop_labels("against stronger sides) [WHAT WEIGHS ON EACH TEAM]. More (RECORDS COMPARED) [3].") == "against stronger sides). More [3]."
+
+
+# ----------------------------------------------------------------------------------------------- why the bookie may see a tough bet
+def tough(pack):
+    return {r["label"]: r["points"] for r in match_brief.tough_factors(pack)}
+
+
+BOOKIE = "**Why the bookie may see a tough bet: {}** \u2013 Most people will probably see the recent results first and miss what {} says about this match."
+
+
+def test_the_factors_behind_a_tough_bet():
+    even = burden_pack(form=("WWWLL", "WWLLL"), xg=(-0.2, 0.5))
+    assert tough(even)["evenly matched teams"] >= 2 and "Liverpool is ahead on" in match_brief.tough_facts(even)
+    # the better side misses regulars; the same absences in the weaker side are no reason
+    hurt = [("Key Man", 810, "injured"), ("Other Man", 810, "injured")]
+    assert tough(burden_pack(home_out=hurt))["absences in the stronger team"] == 3
+    assert "absences in the stronger team" not in tough(burden_pack(away_out=hurt))
+    assert "doubt over key players" in tough(burden_pack(home_out=[("Key Man", 810, "doubtful")]))
+    # the better side is away and poor there, the hosts strong at home
+    p = burden_pack(form=("WWWLL", "WWWWW"), xg=(-0.5, 0.5))
+    p["context"]["research"]["form"]["away"]["venue"] = [game(f"2026-12-0{i + 1}", "Opp", "0-1") for i in range(5)]
+    p["context"]["research"]["form"]["away"]["overall"] = [game(f"2026-11-0{i + 1}", "Opp", "3-0") for i in range(5)]
+    assert match_brief.performance_points(p) is not None and "None" not in match_brief.tough_facts(p)
+    draws = burden_pack()
+    for x in ("home", "away"):
+        draws["performance"][x]["season"] = {**draws["performance"][x]["season"], "played": 20, "drawn": 8}
+    assert tough(draws)["teams that draw often"] == 2 and "drew 8 of 20 league games" in match_brief.tough_facts(draws)
+
+
+def test_no_strong_factor_is_said_plainly_and_missing_data_gives_no_section():
+    p = burden_pack(form=("WWWWW", "LLLLL"), xg=(0.5, -0.2))
+    for r in (e for x in ("home", "away") for part in p["context"]["research"]["form"][x].values() for e in part):
+        r["score"] = {"W": "3-0", "L": "0-3"}[r["result"]]
+    weak = [r for r in match_brief.tough_factors(p) if r["points"] > 1]
+    if not weak:
+        assert "NO CLEAR FACTOR" in match_brief.tough_facts(p) and "**No clear factor.**" in match_brief.tough_section(p)
+    assert match_brief._top_factors([]) == ["no clear factor"] and match_brief._top_factors([{"label": "tight games", "points": 1}]) == ["no clear factor"]
+    empty = {**fake_pack(), "performance": {}, "context": {}}
+    assert match_brief.tough_section(empty) == "" and match_brief.tough_problems("x", empty) == [] and match_brief.ensure_tough("x", empty) == "x"
+
+
+def test_the_bookie_part_must_name_the_strongest_factor_or_cite_news():
+    p = burden_pack(home_out=[("Key Man", 810, "injured"), ("Other Man", 810, "injured")])
+    top = match_brief._top_factors(match_brief.tough_factors(p))
+    assert "absences in the stronger team" in top
+    assert match_brief.tough_problems(BOOKIE.format(top[0].upper(), "this"), p) == []
+    assert "must be" in match_brief.tough_problems(BOOKIE.format("bad weather", "this"), p)[0]
+    assert match_brief.tough_problems(BOOKIE.format("bad weather", "the storm [3]"), p) == []
+    assert "is missing" in match_brief.tough_problems("**Verdict** - hard.", p)[0]
+    text = match_brief.ensure_tough("**Verdict** - hard.\n\n**Why it is hard to call**\n1. x", p)
+    assert f"**Why the bookie may see a tough bet: {top[0]}** - worked out by the tool, as the AI did not say" in text and text.index("Why the bookie") < text.index("Why it is hard")
+    sec = match_brief.tough_section(p)
+    assert "### What makes it a tough bet" in sec and "not a fact" in sec and "(strong).**" in sec
+
+
+def test_only_the_bookie_part_may_name_the_bookie_and_never_a_price():
+    text = ("**Verdict** - hard. The bookies like it.\n\n" + BOOKIE.format("EVENLY MATCHED TEAMS", "the jackpot") + " The bookie probably counts on that. Pinnacle has the odds at 2.10. Fans miss it.\n\n"
+            "**Why it is hard to call**\n1. Salah is out [1]. The jackpot is big.")
+    out, n = match_brief.strip_answer(text)
+    assert "The bookie probably counts on that. Fans miss it.\n\n**Why it is hard to call**\n1. Salah is out [1]." in out
+    assert n == 3 and "2.10" not in out and "bookies like" not in out and "jackpot is big" not in out
+    assert match_brief.strip_answer("The odds are 2.0. Salah is out.") == match_brief.strip_market("The odds are 2.0. Salah is out.")
+
+
+def test_slips_of_the_live_run_in_the_bookie_part():
+    line = BOOKIE.format("EVENLY MATCHED TEAMS", "xG")
+    out, n = match_brief.strip_answer(line + " This split makes the market uncertain, which is why the bookmaker likely chose it [WHAT MAKES IT A TOUGH CALL]. The market undervalues them.")
+    assert match_brief.drop_labels(out) == line + " This split makes the outcome uncertain, which is why the bookmaker likely chose it." and n == 1
+    assert match_brief.drop_labels("four points . Then 1.5 xG , fine") == "four points. Then 1.5 xG, fine"
+    # a good record against teams above is not a result that misleads
+    p = burden_pack()
+    assert "holds its own" not in " ".join(r["text"] for r in match_brief.tough_factors(p) if r["label"] == "results that mislead")

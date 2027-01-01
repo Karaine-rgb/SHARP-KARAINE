@@ -147,6 +147,11 @@ read those tables, sentences about odds or betting are cut from the articles bef
   absence list is corrected with what the articles confirm (`article_changes`: a squad player out, or a listed one back, cited and without doubt). The AI follows that balance and explains it. It may name the
   other team only for cited news that the comparison does not have; otherwise the answer is sent back once and then carries a warning. A close balance is marked **(slightly)**. If the AI names no team, the tool's
   own line takes its place. The comparison is printed under the verdict (**What weighs on each team**). It describes what hurts a team and has not been tested as a prediction.
+- **Why the bookie may see a tough bet** (under the line about the affected team): the one factor the bookie is probably relying on, what most people will see in the match at first sight and what they are likely to
+  miss. The tool finds the factors first (`tough_factors`, strongest first): evenly matched teams, absences in the stronger team, doubt over key players, results that mislead (goals against xG), home advantage
+  against the better team or strong visitors, teams that draw often, tight games, rotation risk. The AI must use the strongest, or cite news for another one; when only weak ones exist it says "no clear factor". The
+  list is printed as **What makes it a tough bet**. Nobody outside knows why a bookie chooses a match, so this is a reading of the data, and the strengths are the tool's own judgement, not checked against past
+  rounds. This is the only part that may name the bookie or the jackpot; sentences with odds or prices are still removed from it (`strip_answer`).
 - **Team stats in the question** (`add_performance`): season xG created and allowed with the place in the league, recent averages at home (home side) or away (visitors), points against teams above and below it in the
   table, and the xG of every game in the form lists. The small model misread a table of numbers in live runs (a per-game figure against a five-game total, the wrong side ahead on xG), so the code does the reading: it gets
   sentences such as "18 goals from chances worth 24.6 xG, fewer than its chances were worth" and ready-made points that already name the result each keeps alive (`performance_points`). The same sentences are printed

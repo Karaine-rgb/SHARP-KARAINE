@@ -432,7 +432,7 @@ async def performance(matchup_id: int, last: int = 10) -> dict:
             r = next((x for x in t["rows"] if x["team_id"] == tid), None)
             if r and r["xgf"] is not None and r["xga"] is not None and r["played"]:
                 per = lambda k: [(x["team_id"], x[k] / (x["xg_games"] or x["played"]) if x[k] is not None and (x["xg_games"] or x["played"]) else None) for x in t["rows"]]
-                d["season"] = {"league_id": t["league_id"], "position": r["position"], "played": r["played"], "xg_games": r["xg_games"] or r["played"], "gf": r["gf"], "ga": r["ga"], "xgf": r["xgf"], "xga": r["xga"],
+                d["season"] = {"league_id": t["league_id"], "position": r["position"], "played": r["played"], "drawn": r.get("drawn"), "xg_games": r["xg_games"] or r["played"], "gf": r["gf"], "ga": r["ga"], "xgf": r["xgf"], "xga": r["xga"],
                                "created": _rank(per("xgf"), tid, True), "allowed": _rank(per("xga"), tid, False)}
                 break
         for l in (rates or {}).get("leagues", []):

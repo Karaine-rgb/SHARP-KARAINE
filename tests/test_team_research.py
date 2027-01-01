@@ -348,8 +348,8 @@ def test_the_final_prompt_says_when_there_are_no_absentee_stats():
 # ----------------------------------------------------------------------------------------------- the verdict
 def test_the_verdict_prompt_has_the_requested_structure():
     s = match_brief.SYNTH_SYSTEM
-    for needle in ("ONLY three things: team news, performances and form", "NEVER mention odds, prices, probabilities, bookmakers, handicaps, markets, betting or jackpots", "**Verdict**", "Do not force doubt",
-                   "**Why it is hard to call**", "**What still leaves it open**", "**Team news: HOME TEAM NAME**", "**Team news: AWAY TEAM NAME**", "(confirmed), (reported), (sources disagree) or (BSD list only)",
+    for needle in ("ONLY three things: team news, performances and form", "NEVER mention odds, prices, probabilities, handicaps or markets, and name the bookie, betting or jackpots ONLY in the part about the bookie", "**Verdict**", "Do not force doubt",
+                   "**Why the bookie may see a tough bet: FACTOR**", "nobody outside knows the bookie's reasons", "**Why it is hard to call**", "**What still leaves it open**", "**Team news: HOME TEAM NAME**", "**Team news: AWAY TEAM NAME**", "(confirmed), (reported), (sources disagree) or (BSD list only)",
                    "**How they are playing**", "**Still unknown**", "No pick", "finish every section"):
         assert needle in s, needle
     assert "VERDICT" in match_brief.TASK and "last 5 at home" in match_brief.TASK
