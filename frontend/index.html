@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
   <meta name="theme-color" content="#0c4a31" />
-  <link rel="stylesheet" href="/static/styles.css?v=light-2" />
+  <link rel="stylesheet" href="/static/styles.css?v=stats-1" />
   <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -263,6 +263,20 @@
       <div id="views-body"></div>
     </section>
 
+    <section id="dd-stats" class="odds-section stats-section hidden">
+      <h3>Team stats <span class="pill-experimental">BSD</span></h3>
+      <p class="dim small">How both teams have been playing, read from BSD when you open a tab and not stored in the database. Descriptive only:
+        none of it has been tested here against Pinnacle's prices.</p>
+      <div id="stats-tabs" class="seg" role="group" aria-label="Team stats views">
+        <button class="btn btn-sm" data-tab="team">Averages</button>
+        <button class="btn btn-sm" data-tab="table">League table</button>
+        <button class="btn btn-sm" data-tab="ratings">Ratings</button>
+        <button class="btn btn-sm" data-tab="players">Players</button>
+        <button class="btn btn-sm" data-tab="match">Match stats &amp; shot map</button>
+      </div>
+      <div id="stats-body" aria-live="polite"></div>
+    </section>
+
     <section id="dd-brief" class="odds-section">
       <h3>Why this game is hard to call</h3>
       <p class="dim small">
@@ -389,6 +403,7 @@
     </section>
   </div>
 
-  <script src="/static/app.js?v=light-2"></script>
+  <script src="/static/team_stats.js?v=stats-1"></script>
+  <script src="/static/app.js?v=stats-1"></script>
 </body>
 </html>

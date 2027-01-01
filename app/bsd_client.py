@@ -128,8 +128,18 @@ class BsdClient:
     async def event_h2h(self, event_id: int) -> dict:
         return await self.get(f"events/{int(event_id)}/h2h")
 
-    async def team_form(self, team_id: int, last: int = 5) -> dict:
-        return await self.get(f"teams/{int(team_id)}/form", {"last": int(last)})
+    async def team_form(self, team_id: int, last: int = 5, league_id: int | None = None, before: str | None = None) -> dict:
+        """Results and the mean of every match statistic over the last N finished games (`before`: only games kicking off before that time)."""
+        params = {"last": int(last)}
+        if league_id is not None:
+            params["league_id"] = int(league_id)
+        if before:
+            params["date_to"] = before
+        return await self.get(f"teams/{int(team_id)}/form", params)
+
+    async def event_stats(self, event_id: int) -> dict:
+        """Both teams' statistics (match and halves) and every shot of one match."""
+        return await self.get(f"events/{int(event_id)}/stats")
 
     async def league_standings(self, league_id: int) -> dict:
         return await self.get(f"leagues/{int(league_id)}/standings")

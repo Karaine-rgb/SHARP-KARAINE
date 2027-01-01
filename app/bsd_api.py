@@ -1,10 +1,12 @@
 """REST endpoints for the BSD integration."""
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from app import bsd_client, bsd_extra, bsd_service
+from app import bsd_client, bsd_extra, bsd_service, bsd_stats
 from app.bsd_budget import BudgetExceeded
 from app.bsd_client import BsdError, BsdNotConfigured, BsdPlanError
 from app.config import settings
@@ -25,6 +27,16 @@ def _http(exc: Exception) -> HTTPException:
 
 
 _ERRORS = (BsdError, BudgetExceeded, LookupError)
+
+
+async def _stats(work):
+    """Statistics are read from BSD on demand and kept in memory, never in the database."""
+    before = bsd_client.client.budget.used_today
+    try:
+        out = await work
+    except _ERRORS as exc:
+        raise _http(exc)
+    return {**out, "requests_used": max(0, bsd_client.client.budget.used_today - before)}
 
 
 @router.get("/status")
@@ -162,6 +174,39 @@ async def views_refresh(body: MatchBody):
         return out
     except _ERRORS as exc:
         raise _http(exc)
+
+
+@router.get("/stats/team")
+async def stats_team(matchup_id: int, last: int = Query(10, ge=1, le=40), league_only: bool = True):
+    """Both teams' averages over their last N games, split by overall / home / away / stronger / weaker opponents."""
+    return await _stats(bsd_stats.team_stats(matchup_id, last, league_only))
+
+
+@router.get("/stats/table")
+async def stats_table(matchup_id: int):
+    """The league table (both tables when the teams play in different leagues), with season xG for and against."""
+    return await _stats(bsd_stats.league_tables(matchup_id))
+
+
+@router.get("/stats/ratings")
+async def stats_ratings(matchup_id: int):
+    return await _stats(bsd_stats.ratings(matchup_id))
+
+
+@router.get("/stats/players")
+async def stats_players(matchup_id: int, side: Literal["home", "away"]):
+    return await _stats(bsd_stats.players(matchup_id, side))
+
+
+@router.get("/stats/matches")
+async def stats_matches(matchup_id: int):
+    """The finished games whose full statistics can be opened (each team's latest ten, and this match once it is over)."""
+    return await _stats(bsd_stats.matches(matchup_id))
+
+
+@router.get("/stats/match")
+async def stats_match(matchup_id: int, event_id: int):
+    return await _stats(bsd_stats.match_stats(matchup_id, event_id))
 
 
 @router.get("/sources/scorecard")

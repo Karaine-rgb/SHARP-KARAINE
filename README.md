@@ -101,6 +101,15 @@ Per-bookmaker odds are a paid add-on and are **not** used.
   normal and not an error). Each is compared with Pinnacle as it stood when that view was captured, with an
   "off Pinnacle" flag at 3 points. Snapshots are kept (only when the numbers move) so they can be studied later.
   The same panel shows each team's last-5 form and the head-to-head record.
+- **Team stats** (match panel; `app/bsd_stats.py`, `frontend/team_stats.js`): nothing is stored in the database; answers stay in the server's memory for 2 to 24 hours (10 minutes to an
+  hour for a match that has just ended) and a tab is read only when it is opened or scrolled to.
+  - *Averages*: every statistic BSD has, for both teams over the last 5/10/20/40 games, split by overall, home, away, against stronger and against weaker opponents (BSD's split, by
+    today's table). Once the match has kicked off only earlier games count. Duels, crosses, dribbles, long balls and final-third passes are success rates in BSD's averages. BSD has no
+    "conceded" averages (shots or corners allowed).
+  - *League table* with season xG for, against and difference; *Ratings* (attack, defence, overall, global); *Players* (season totals of everyone in the squad, sortable);
+    *Match stats & shot map* for this match once finished and each team's last ten games, whole match and halves.
+  - Cost when nothing is in memory: 4 requests for averages, then about 1 for the table, 0 for ratings, 1 per squad, 2-3 for the list of games and 2 per game; a few more for cup ties between leagues.
+  - Limits: some smaller leagues have only basic counters for some games, and BSD estimates xG in some. Descriptive only: not tested against Pinnacle's prices.
 - **Schedule alerts**: each linked match's BSD event is re-read (hourly inside six hours of kickoff, every three
   hours before that) and a **schedule** tag appears on the row, with the detail in the match panel, if BSD moves
   the kickoff, postpones/cancels the match, drops the event, or lists a kickoff more than 30 minutes from

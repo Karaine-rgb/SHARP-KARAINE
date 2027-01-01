@@ -746,6 +746,7 @@ document.getElementById("btn-bsd-refresh").onclick = async () => {
     renderNewsPanel(currentDrilldownId);
     renderOddsPanel(currentDrilldownId);
     renderViewsPanel(currentDrilldownId);
+    renderStatsPanel(currentDrilldownId);
   }
 };
 
@@ -1268,6 +1269,7 @@ async function renderDdLink(matchupId) {
       renderNewsPanel(matchupId);
       renderOddsPanel(matchupId);
       renderViewsPanel(matchupId);
+      renderStatsPanel(matchupId);
       loadSummary(true);
     };
   } else {
@@ -1294,6 +1296,7 @@ async function renderDdLink(matchupId) {
               renderNewsPanel(matchupId);
               renderOddsPanel(matchupId);
               renderViewsPanel(matchupId);
+              renderStatsPanel(matchupId);
               loadSummary(true);
             };
           });
@@ -2304,6 +2307,7 @@ async function openDrilldown(matchupId) {
   renderNewsPanel(matchupId);
   renderOddsPanel(matchupId);
   renderViewsPanel(matchupId);
+  renderStatsPanel(matchupId);
   renderBriefPanel(matchupId);
   const ddCountdown = document.getElementById("dd-countdown");
   ddCountdown.dataset.start = detail.matchup.start_time;
