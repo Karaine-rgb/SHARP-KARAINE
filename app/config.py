@@ -79,7 +79,7 @@ class Settings:
     groq_reasoning: str = _env("GROQ_REASONING", "low")         # low | medium | high for the verdict; medium used up its length limit on reasoning in live runs and had to be written twice
     ai_max_prompt_chars: int = int(_env("AI_MAX_PROMPT_CHARS", "16000"))
     # Groq free limits for the default model: 8K tokens a minute, 200K a day. The pipeline paces itself under these.
-    groq_tpm: int = int(_env("GROQ_TPM", "7000"))
+    groq_tpm: int = int(_env("GROQ_TPM", "7600"))
     groq_daily_tokens: int = int(_env("GROQ_DAILY_TOKENS", "170000"))
     # Sites tried first (as one extra search, and to rank which pages are read in full). Not a filter: a search limited to
     # a list of sites returned few results in a live test and would miss most leagues. Comma-separated domains.

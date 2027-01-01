@@ -390,3 +390,69 @@ async def match_stats(matchup_id: int, event_id: int) -> dict:
         return parse_match(stats, lineups)
     # BSD can still fill in a game in the hours after it ends
     return {"game": game, **await _cached(("match", event_id), HOUR if recent else 24 * HOUR, load)}
+
+
+# --------------------------------------------------------------------------------------------- what "Ask AI" gets
+def _slim(s: dict) -> dict:
+    """One split reduced to what says how a team plays."""
+    n, st = s["matches"], s["stats"]
+    avg = lambda k: (st.get(k) or [None])[0]
+    return {"matches": n, "ppg": s["points_per_match"], "gf": s["goals_for"] / n if n else None, "ga": s["goals_against"] / n if n else None, "xg": avg("expected_goals"),
+            "shots": avg("total_shots"), "on_target": avg("shots_on_target"), "big_chances": avg("big_chances"), "box_touches": avg("touches_in_penalty_area"), "possession": avg("ball_possession")}
+
+
+def _rank(rows: list[tuple], team_id, high_is_best: bool) -> tuple[int, int] | None:
+    """(place, teams) of a team among (team id, value) pairs; None unless every team has a value."""
+    vals = dict(rows)
+    if vals.get(team_id) is None or any(v is None for v in vals.values()) or len(vals) < 4:
+        return None
+    mine = vals[team_id]
+    return 1 + sum(1 for v in vals.values() if (v > mine if high_is_best else v < mine)), len(vals)
+
+
+async def performance(matchup_id: int, last: int = 10) -> dict:
+    """Per side: averages over its last league games (all, at the venue that fits this match, against teams above / below it), its season xG with its
+    place in the league, and the places of its attack and defence ratings. A part BSD cannot give is None."""
+    async def part(work):
+        try:
+            return await work
+        except (BsdError, LookupError) as exc:
+            logger.info("performance data incomplete for match %s: %s", matchup_id, exc)
+            return None
+    form, tables, rates = await part(team_stats(matchup_id, last)), await part(league_tables(matchup_id)), await part(ratings(matchup_id))
+    out = {}
+    for side in ("home", "away"):
+        d = {"estimated": False, "overall": None, "venue": None, "vs_stronger": None, "vs_weaker": None, "season": None, "rating": None}
+        if form:
+            t = form["teams"][side]
+            d["estimated"] = t["xg_estimated"]
+            d.update({k: _slim(t["splits"][side if k == "venue" else k]) for k in ("overall", "venue", "vs_stronger", "vs_weaker")})
+        for t in (tables or {}).get("tables", []):
+            tid = tables["team_ids"][side]
+            r = next((x for x in t["rows"] if x["team_id"] == tid), None)
+            if r and r["xgf"] is not None and r["xga"] is not None and r["played"]:
+                per = lambda k: [(x["team_id"], x[k] / (x["xg_games"] or x["played"]) if x[k] is not None and (x["xg_games"] or x["played"]) else None) for x in t["rows"]]
+                d["season"] = {"league_id": t["league_id"], "position": r["position"], "played": r["played"], "xg_games": r["xg_games"] or r["played"], "gf": r["gf"], "ga": r["ga"], "xgf": r["xgf"], "xga": r["xga"],
+                               "created": _rank(per("xgf"), tid, True), "allowed": _rank(per("xga"), tid, False)}
+                break
+        for l in (rates or {}).get("leagues", []):
+            tid = rates["team_ids"][side]
+            a, b = (_rank([(x["team_id"], x[k]) for x in l["rows"]], tid, k == "attack") for k in ("attack", "defence"))
+            if a and b:
+                d["rating"] = {"attack": a, "defence": b}
+                break
+        out[side] = d
+    return out
+
+
+async def game_xg(event_id: int) -> dict | None:
+    """The expected goals of one finished game: {home, away, estimated}, or None when BSD has none."""
+    async def load():
+        data = await _bsd.client.event_stats(event_id) or {}
+        xg = []
+        for side in ("home", "away"):
+            s = (data.get("stats") or {}).get(side) or {}
+            v = _fl(s.get("expected_goals"))
+            xg.append(v if v is not None else _fl((s.get("xg") or {}).get("actual")) if isinstance(s.get("xg"), dict) else None)
+        return {"home": xg[0], "away": xg[1], "estimated": bool(data.get("xg_estimated"))} if None not in xg else None
+    return await _cached(("xg", event_id), 24 * HOUR, load)

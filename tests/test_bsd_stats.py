@@ -282,3 +282,35 @@ async def test_the_offline_mock_serves_every_tab(monkeypatch):
     games = (await bsd_stats.matches(1))["teams"]["home"]["games"]
     assert len(games) == 6 and len((await bsd_stats.match_stats(1, games[0]["event_id"]))["shots"]) == 10
     bsd_stats.clear()
+
+
+@pytest.mark.asyncio
+async def test_performance_is_cut_down_to_what_says_how_a_team_plays(setup, monkeypatch):
+    setup()
+    monkeypatch.setattr(bsd_stats, "_table_rows", lambda data: [{"team_id": t, "position": 1, "played": 10, "xg_games": 10, "gf": 9, "ga": 8, "xgf": x, "xga": y} for t, x, y in ((11, 20.0, 9.0), (12, 10.0, 15.0), (50, 15.0, 10.0), (51, 12.0, 12.0))])
+    p = await bsd_stats.performance(1)
+    h = p["home"]
+    assert h["overall"]["matches"] == 4 and h["overall"]["gf"] == 2.0 and h["overall"]["xg"] == 1.5 and h["venue"]["matches"] == 2 and h["vs_stronger"]["matches"] == 0 and h["vs_stronger"]["gf"] is None
+    assert h["season"]["created"] == (1, 4) and h["season"]["allowed"] == (1, 4) and p["away"]["season"]["created"] == (4, 4) and p["away"]["season"]["allowed"] == (4, 4)
+    assert h["rating"] is None and p["away"]["estimated"] is True                        # two rated teams are too few to rank
+    setup(fail=("form", "standings"))
+    p = await bsd_stats.performance(1)
+    assert p["home"]["overall"] is None and p["home"]["season"] is None
+
+
+@pytest.mark.asyncio
+async def test_one_games_xg_is_read_once(setup):
+    calls = setup()
+    assert await bsd_stats.game_xg(9) == {"home": 0.9, "away": 1.7, "estimated": False}
+    await bsd_stats.game_xg(9)
+    assert paths(calls) == ["events/9/stats"]
+
+
+@pytest.mark.asyncio
+async def test_a_game_without_xg_gives_none(setup, monkeypatch):
+    setup()
+
+    async def basic(event_id):
+        return {"stats": {"home": {"attack": 90}, "away": {"attack": 80}}}
+    monkeypatch.setattr(bsd_client.client, "event_stats", basic)
+    assert await bsd_stats.game_xg(10) is None

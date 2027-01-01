@@ -28,7 +28,7 @@ async def prompt(matchup_id: int, refresh: bool = False):
     try:
         if refresh:
             await match_brief.ensure_fresh(matchup_id)
-        pack = await match_brief.build_pack(matchup_id)
+        pack = await match_brief.add_performance(await match_brief.build_pack(matchup_id))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     facts = match_brief.render_facts(pack)

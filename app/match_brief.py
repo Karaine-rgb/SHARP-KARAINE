@@ -18,7 +18,7 @@ import re
 import unicodedata
 from datetime import datetime, timezone
 
-from app import ai_budget, bsd_extra, bsd_service, db, llm, local_media, team_research, web_search
+from app import ai_budget, bsd_extra, bsd_service, bsd_stats, db, llm, local_media, team_research, web_search
 from app.ai_budget import AiError
 from app.config import settings
 
@@ -50,6 +50,39 @@ async def build_pack(matchup_id: int) -> dict:
     return pack
 
 
+async def add_performance(pack: dict, progress=lambda step, detail="": None) -> dict:
+    """Put the team statistics into the pack: season and recent averages per side, and the expected goals of every game in the form lists. Read from BSD
+    (up to about 25 requests the first time, then from memory for hours), never stored in the database; without it the brief goes on as before."""
+    if not pack.get("linked"):
+        return pack
+    progress("Reading both teams' performance statistics")
+    try:
+        pack["performance"] = await bsd_stats.performance(pack["match"]["id"])
+    except Exception as exc:
+        logger.info("no performance statistics for %s: %s", pack["match"]["id"], exc)
+    games = [e for side in ("home", "away") for part in _entries(pack, side) for e in part if e.get("event_id")]
+    gate = asyncio.Semaphore(5)
+
+    async def read(event_id):
+        async with gate:
+            try:
+                return event_id, await bsd_stats.game_xg(event_id)
+            except Exception as exc:
+                logger.info("no xG for event %s: %s", event_id, exc)
+                return event_id, None
+    found = dict(await asyncio.gather(*(read(i) for i in dict.fromkeys(e["event_id"] for e in games))))
+    for e in games:
+        x = found.get(e["event_id"])
+        if x:
+            e["xg"], e["xg_estimated"] = ([x["home"], x["away"]] if e["home"] else [x["away"], x["home"]]), x["estimated"]
+    return pack
+
+
+def _without_ids(research: dict) -> bool:
+    """Form lists stored before the games carried their BSD id: read again, or their expected goals cannot be looked up."""
+    return any("event_id" not in e for f in (research.get("form") or {}).values() for part in f.values() for e in part)
+
+
 async def ensure_fresh(matchup_id: int, progress=lambda step, detail="": None) -> None:
     """Bring the BSD side up to date before it is used: table and schedule and the absence list if older than 3 hours, the last-five detail if
     missing or older than 12. Without BSD, a link or requests left, the run goes on with what is stored."""
@@ -64,7 +97,7 @@ async def ensure_fresh(matchup_id: int, progress=lambda step, detail="": None) -
                                      ("research", 12, bsd_extra.fetch_research, "Reading each side's last five games")):
         try:
             have = ctx.get(key)
-            if not have or age(datetime.fromisoformat(have["fetched_at"])) > hours:
+            if not have or age(datetime.fromisoformat(have["fetched_at"])) > hours or (key == "research" and _without_ids(have)):
                 progress(label)
                 await fetch(matchup_id)
         except Exception as exc:
@@ -130,17 +163,170 @@ def _entries(pack: dict, side: str) -> tuple[list[dict], list[dict]]:
     return f.get("overall") or [], f.get("venue") or []
 
 
+def _pattern(entries: list[dict]) -> str:
+    return "; ".join(x for x in (team_research.form_pattern(entries), team_research.xg_pattern(entries)) if x)
+
+
+def _performance_lines(pack: dict, compact: bool) -> list[str]:
+    """How each side has been playing, in numbers: season xG, this venue, the last ten, and against teams above and below it."""
+    L, m = [], pack["match"]
+    nth = team_research._ordinal
+    for side in ("home", "away"):
+        p = (pack.get("performance") or {}).get(side)
+        if not p:
+            continue
+        rows, s = [], p["season"]
+        if s:
+            place = lambda r, what: f" ({nth(r[0])} {what} of {r[1]})" if r else ""
+            rows.append(f"season: created {s['xgf']:.1f} xG{place(s['created'], 'most')} and allowed {s['xga']:.1f}{place(s['allowed'], 'fewest')}"
+                        + (f" in {s['played']} games" if s["xg_games"] == s["played"] else f" (xG known for {s['xg_games']} of {s['played']} games)")
+                        + f"; scored {s['gf']}, conceded {s['ga']}")
+            if s["xg_games"] == s["played"]:
+                more = lambda d, a, b: f"{abs(d):.1f} {a if d > 0 else b}"
+                rows[-1] += f" = {more(s['gf'] - s['xgf'], 'more', 'fewer')} scored and {more(s['ga'] - s['xga'], 'more', 'fewer')} conceded than the xG"
+
+        def block(label, b):
+            bits = [f"goals {b['gf']:.2f} for, {b['ga']:.2f} against"]
+            for key, text in (("xg", "xG created {:.2f}"), ("shots", "{:.1f} shots"), ("on_target", "{:.1f} on target"), ("big_chances", "{:.1f} big chances"), ("possession", "{:.0f}% possession")):
+                if b[key] is not None:
+                    bits.append(text.format(b[key]))
+            return f"{label}, last {b['matches']}, a game: " + ", ".join(bits)
+        if p["venue"] and p["venue"]["matches"]:
+            rows.append(block("at home" if side == "home" else "away", p["venue"]))
+        if not compact and p["overall"] and p["overall"]["matches"]:
+            rows.append(block("all", p["overall"]))
+        split = [f"{label} ({b['matches']} game{'s' if b['matches'] > 1 else ''}) {b['ppg']:.2f} points a game, goals {b['gf']:.2f} for, {b['ga']:.2f} against" + (f", xG created {b['xg']:.2f}" if b["xg"] is not None else "")
+                 for label, b in (("against teams above it in the table", p["vs_stronger"]), ("against teams below it", p["vs_weaker"])) if b and b["matches"] and b["ppg"] is not None]
+        if len(split) == 2:                       # with only one kind of opponent the split repeats the averages
+            rows.append("; ".join(split))
+        elif split:
+            rows.append(f"all its recent opponents are {'above' if p['vs_stronger']['matches'] else 'below'} it in the table")
+        if p["rating"]:
+            a, b = p["rating"]["attack"], p["rating"]["defence"]
+            rows.append(f"BSD strength ratings: attack {nth(a[0])} best, defence {nth(b[0])} best of {a[1]}")
+        if rows:
+            L.append(f"PERFORMANCE {m[side]} (league games{', xG estimated by BSD' if p['estimated'] else ''}):")
+            L.extend("  " + r for r in rows)
+    return L
+
+
+def _against(gf: float, xg: float) -> int:
+    """Goals set against expected goals over a season: 1 clearly more, -1 clearly fewer, 0 about as many."""
+    gap = max(3.0, 0.12 * xg)
+    return 1 if gf - xg >= gap else -1 if xg - gf >= gap else 0
+
+
+def _venue_level(p: dict | None) -> int | None:
+    """xG created a game at the venue of this match against all recent league games: 1 more, -1 less, 0 about the same. None without the figures."""
+    v, o = (p or {}).get("venue"), (p or {}).get("overall")
+    if not v or not o or v["matches"] < 3 or v["xg"] is None or not o["xg"]:
+        return None
+    ratio = v["xg"] / o["xg"]
+    return 0 if 0.85 < ratio < 1.15 else 1 if ratio > 1 else -1
+
+
+def _full_xg(p: dict | None) -> dict | None:
+    """The season figures when xG covers every game played (otherwise goals and xG are not about the same games)."""
+    s = (p or {}).get("season")
+    return s if s and s["xg_games"] == s["played"] else None
+
+
+def _relevant_split(pack: dict, side: str) -> tuple[str, dict] | None:
+    """The team's record against the kind of side it meets now: teams above it, or below it, in the table. Needs one league and three games."""
+    perf = pack.get("performance") or {}
+    me, opp = ((perf.get(x) or {}).get("season") for x in (side, "away" if side == "home" else "home"))
+    if not me or not opp or me["league_id"] != opp["league_id"] or not me.get("position") or not opp.get("position") or me["position"] == opp["position"]:
+        return None
+    above = opp["position"] < me["position"]
+    s = perf[side]["vs_stronger" if above else "vs_weaker"]
+    return ("above" if above else "below", s) if s and s["matches"] >= 3 and s["ppg"] is not None else None
+
+
+def _reading_lines(pack: dict) -> list[str]:
+    """The performance statistics put into words by this code. The verdict model gets these and not the table of numbers: given the numbers, a live run
+    compared a per-game figure with a five-game total and called a side efficient that scores fewer goals than its chances are worth."""
+    L, m, nth = [], pack["match"], team_research._ordinal
+    for side in ("home", "away"):
+        p = (pack.get("performance") or {}).get(side)
+        if not p:
+            continue
+        bits, s = [], _full_xg(p)
+        if s:
+            bits.append(f"this season it has scored {s['gf']} goals from chances worth {s['xgf']:.1f} xG, " + {1: "MORE than its chances were worth", 0: "about what its chances were worth", -1: "FEWER than its chances were worth"}[_against(s["gf"], s["xgf"])])
+            bits.append(f"it has conceded {s['ga']} from chances worth {s['xga']:.1f} xG, " + {1: "MORE than the chances it allowed were worth", 0: "about what the chances it allowed were worth", -1: "FEWER than the chances it allowed were worth"}[_against(s["ga"], s["xga"])])
+            if s["created"] and s["allowed"]:
+                bits.append(f"among the {s['created'][1]} teams of its league it ranks {nth(s['created'][0])} for chances created (1st = most) and {nth(s['allowed'][0])} for chances allowed (1st = fewest)")
+        v, o, where = p["venue"], p["overall"], "at home" if side == "home" else "away"
+        level = _venue_level(p)
+        if level is not None:
+            bits.append(f"{where} it creates {v['xg']:.2f} xG a game, " + ("about the same as", "more than", "less than")[level] + f" its average of {o['xg']:.2f} in all its last {o['matches']} league games")
+        r = _relevant_split(pack, side)
+        if r:
+            bits.append(f"today's opponent is {r[0]} it in the table, and against such teams it took {r[1]['ppg']:.2f} points a game in its last {r[1]['matches']}")
+        if bits:
+            L.append(f"PERFORMANCE of {m[side]}{' (xG estimated by BSD)' if p['estimated'] else ''}: " + "; ".join(bits) + ".")
+    return L
+
+
+def performance_points(pack: dict) -> list[str]:
+    """What the statistics say against the obvious result, each with the outcome it keeps alive. Worked out by this code so that the direction is right;
+    when one side is ahead on every record, only the points that speak against that side are listed."""
+    m, perf, out = pack["match"], pack.get("performance") or {}, []
+    for side, other in (("home", "away"), ("away", "home")):
+        p, me, opp = perf.get(side) or {}, m[side], m[other]
+        s, mine, theirs = _full_xg(p), f"draw / {side} win", f"draw / {other} win"
+        if s:
+            a, d = _against(s["gf"], s["xgf"]), _against(s["ga"], s["xga"])
+            if a > 0:
+                out.append((other, f"{me} has scored {s['gf']} goals from chances worth only {s['xgf']:.1f} xG: finishing that good may not last, so goals may come harder", theirs))
+            elif a < 0:
+                out.append((side, f"{me} has scored only {s['gf']} goals from chances worth {s['xgf']:.1f} xG: it creates more than its results show", mine))
+            if d < 0:
+                out.append((other, f"{me} has conceded only {s['ga']} goals although the chances it allowed were worth {s['xga']:.1f} xG: its defence gives {opp} more than the goals-against column suggests", theirs))
+            elif d > 0 and s["allowed"] and s["allowed"][0] * 2 <= s["allowed"][1]:          # only for a side that does not allow many chances
+                out.append((side, f"{me} has conceded {s['ga']} goals from chances worth only {s['xga']:.1f} xG: it allows fewer chances than its goals-against column suggests", mine))
+        r = _relevant_split(pack, side)
+        if r and r[0] == "above" and r[1]["ppg"] >= 1.2:
+            out.append((side, f"{me} holds its own against teams above it in the table: {r[1]['ppg']:.2f} points a game in the last {r[1]['matches']}", mine))
+        elif r and r[0] == "below" and r[1]["ppg"] < 1.5:
+            out.append((other, f"{me} drops points against teams below it in the table: {r[1]['ppg']:.2f} points a game in the last {r[1]['matches']}", theirs))
+        v, o = p.get("venue"), p.get("overall")
+        if v and o and v["matches"] >= 3 and v["xg"] is not None and o["xg"] and v["xg"] / o["xg"] <= 0.8:
+            out.append((other, f"{me} creates less {'at home' if side == 'home' else 'away'} ({v['xg']:.2f} xG a game) than in its last {o['matches']} league games overall ({o['xg']:.2f})", theirs))
+        games = list({(e["date"], e["opponent"]): e for part in _entries(pack, side) for e in part if e.get("xg")}.values())
+        gap = lambda e: e["xg"][0] - e["xg"][1]
+        unlucky = [e for e in games if e["result"] != "W" and gap(e) >= 0.5]
+        lucky = [e for e in games if e["result"] != "L" and gap(e) <= -0.5]
+        show = lambda es: ", ".join(f"{e['score']} v {e['opponent']}" for e in sorted(es, key=lambda e: e["date"], reverse=True)[:3])
+        if len(unlucky) >= 2 and len(unlucky) > len(lucky):
+            out.append((side, f"{me} had clearly the better chances in games it did not win lately ({show(unlucky)})", mine))
+        elif len(lucky) >= 2 and len(lucky) > len(unlucky):
+            out.append((other, f"{me} took points lately from games in which the opponent had clearly the better chances ({show(lucky)})", theirs))
+    ahead = next((x for x in ("home", "away") if f" {m[x]} is ahead " in form_balance(pack)), None)
+    return [f"{text} -> keeps the {alive} alive" for helps, text, alive in out if helps != ahead][:5]
+
+
+def performance_section(pack: dict) -> str:
+    """The statistics in words, shown under the verdict. Written by this code, so it is right even where the model misreads them."""
+    lines = [re.sub(r"^PERFORMANCE of (.+?): ", r"**\1**: ", x).replace("MORE", "more").replace("FEWER", "fewer") for x in _reading_lines(pack)]
+    if not lines:
+        return ""
+    pts = [x.replace(" -> keeps", ". Keeps") + "." for x in performance_points(pack)]
+    return "\n".join(["### Results against chances", "From BSD's match statistics; not written by the AI. Expected goals (xG) is what the chances were worth. It describes how the teams have played and is not shown to predict this match.",
+                      *("- " + x for x in lines)] + (["#### What the statistics leave open", *("- " + x for x in pts)] if pts else []))
+
+
 def _form_lines(pack: dict, compact: bool) -> list[str]:
     """Each side's last five overall and last five at the relevant venue: the run counted up, then every game."""
     m, ctx, L = pack["match"], pack.get("context") or {}, []
     for side, name in (("home", m["home"]), ("away", m["away"])):
         ov, ve = _entries(pack, side)
         if ov:
-            L.append(f"FORM {name}, last {len(ov)} in all competitions, oldest first: {team_research.form_summary(ov)}. {team_research.form_pattern(ov)}")
+            L.append(f"FORM {name}, last {len(ov)} in all competitions, oldest first: {team_research.form_summary(ov)}. {_pattern(ov)}")
             if not compact:
                 L.extend("  " + team_research.game_line(e).replace("**", "") for e in ov)
         if ve:
-            L.append(f"{'HOME' if side == 'home' else 'AWAY'} FORM {name}, last {len(ve)} {side} games: {team_research.form_summary(ve)}. {team_research.form_pattern(ve)}")
+            L.append(f"{'HOME' if side == 'home' else 'AWAY'} FORM {name}, last {len(ve)} {side} games: {team_research.form_summary(ve)}. {_pattern(ve)}")
             if not compact:
                 seen = {(e["date"], e["opponent"]) for e in ov}
                 L.extend("  " + team_research.game_line(e).replace("**", "") for e in ve if (e["date"], e["opponent"]) not in seen)
@@ -160,7 +346,7 @@ def form_section(pack: dict) -> str:
         for label, part in (("last {n} games, all competitions", ov), (f"last {{n}} {side} games", ve)):
             if part:
                 out.append(f"#### {name}: {label.format(n=len(part))}")
-                out.append(f"{team_research.form_summary(part)}. {team_research.form_pattern(part)}.")
+                out.append(f"{team_research.form_summary(part)}. {_pattern(part)}.")
                 out.extend("- " + team_research.game_line(e) for e in reversed(part))              # newest first for reading
     if not out:
         return ""
@@ -281,6 +467,9 @@ def fix_team_sections(answer: str, pack: dict, docs: list[dict] | None = None) -
     return "".join(out), dropped
 
 
+WORD_NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+
+
 def false_margin_claims(answer: str, pack: dict) -> list[str]:
     """'Both defeats came by a single goal' and the like, checked against the game lists (a live run repeated such a claim although one defeat was 1-3)."""
     bad = []
@@ -300,6 +489,16 @@ def false_margin_claims(answer: str, pack: dict) -> list[str]:
                 if any(lists) and not any(p and all(map(by_one, p)) for p in lists):
                     word = "wins" if res == "W" else "defeats"
                     bad.append(f"not all of those {word} were by one goal ({', '.join(dict.fromkeys(e['score'] + ' v ' + e['opponent'] for p in lists for e in p))})")
+            # "three of their last five home wins were by a single goal": the number against the lists
+            c = re.search(r"\b(one|two|three|four|five|[1-5]) of (?:[^,;.]{0,30}?)\b(?:last|past) (?:five|5)\b[^,;.]{0,40}?\b(?:single|one)[\s\-‑]goal", clause, re.I)
+            if c:
+                said = WORD_NUMBERS.get(c[1].lower()) or int(c[1])
+                named = [x for x in ("home", "away") if names_team(clause, pack["match"][x])] or [x for x in ("home", "away") if names_team(line, pack["match"][x])] or ["home", "away"]
+                lists = [part for x in named for part in _entries(pack, x) if part]
+                diffs = [[int(e["score"].split("-")[0]) - int(e["score"].split("-")[1]) for e in part] for part in lists]
+                right = {n for d in diffs for n in (d.count(1), d.count(-1), d.count(1) + d.count(-1))}
+                if diffs and said not in right:
+                    bad.append(f"'{c[0]}' does not match the game lists")
     return list(dict.fromkeys(bad))
 
 
@@ -310,6 +509,70 @@ def unsupported_shares(answer: str, known: str) -> list[str]:
     pct = lambda t: set(re.findall(r"(\d+(?:\.\d+)?) ?%", t))
     ga = lambda t: set(re.findall(r"(\d+) goals?(?:,| \+| and|,? plus) (\d+) assists?", t))
     return sorted(f"{x}%" for x in pct(a) - pct(k)) + sorted(f"{g} goals + {s} assists" for g, s in ga(a) - ga(k))
+
+
+def tidy_emphasis(text: str) -> str:
+    """The capitals copied from the facts go back to small letters, and a line with an unpaired ** loses its last one (it would show as asterisks)."""
+    lines = re.sub(r"\b(MORE|FEWER|ABOUT)\b", lambda x: x[1].lower(), text).split("\n")
+    return "\n".join("".join(x.rsplit("**", 1)) if x.count("**") % 2 else x for x in lines)
+
+
+SUPERLATIVE = re.compile(r"\b(?:highest|lowest|best|worst|most|fewest|strongest|weakest)\b(?: \w+){0,2} (?:of any|of all|in the (?:league|division|competition)|among (?:all|the league))\b[^.;,]{0,20}", re.I)
+
+
+def wrong_comparisons(answer: str, pack: dict, known: str) -> list[str]:
+    """Claims about the statistics that live runs got wrong: who leads on xG, more or fewer goals than the chances were worth, over- or under-performing,
+    the venue against the average, and 'the highest of any team' found in no source."""
+    m, bad = pack["match"], []
+    s = {x: ((pack.get("performance") or {}).get(x) or {}).get("season") for x in ("home", "away")}
+    if all(s.values()) and s["home"]["league_id"] == s["away"]["league_id"]:
+        diff = {x: (s[x]["xgf"] - s[x]["xga"]) / s[x]["xg_games"] for x in s}
+        for clause in re.split(r"(?<=[.;])\s+|,? (?:but|while|whereas|yet|although)\b", answer):
+            named = [x for x in ("home", "away") if names_team(clause, m[x])]
+            if len(named) == 1 and re.search(r"\b(?:leads?|leading|ahead|superior)\b", clause, re.I) and re.search(r"\bxG\b(?! (?:created|allowed|for|against))|expected[ -]goals?", clause, re.I):
+                other = "away" if named[0] == "home" else "home"
+                if diff[named[0]] < diff[other]:
+                    bad.append(f"{m[other]}, not {m[named[0]]}, is ahead on xG this season")
+    # "they concede fewer than the xG they allow", against the season's goals and xG
+    for line in answer.split("\n"):
+        for clause in re.split(r"(?<=[.;])\s+|,? (?:but|while|whereas|yet|although)\b", line.replace("*", "")):
+            named = [x for x in ("home", "away") if names_team(clause, m[x])] or [x for x in ("home", "away") if names_team(line, m[x])]
+            p = _full_xg((pack.get("performance") or {}).get(named[0])) if len(named) == 1 else None
+            for c in re.finditer(r"\b(conced|scor)\w*\b(?:(?! and )[^.;,]){0,25}?\b(more|fewer|less)\b(?: goals)? than\b[^.;,]{0,40}?\b(?:xG|chances|expected)\b", clause, re.I) if p else ():
+                scored = c[1].lower() == "scor"
+                true = _against(p["gf"], p["xgf"]) if scored else _against(p["ga"], p["xga"])
+                if true != (1 if c[2].lower() == "more" else -1):
+                    bad.append(f"{m[named[0]]} {'scores' if scored else 'concedes'} {('about as many goals as', 'more than', 'fewer than')[true]} the chances were worth this season")
+            # "they have over-performed (17 goals from 23.1 xG)"; over-performing in defence means conceding fewer
+            for c in re.finditer(r"\b(over|under)[-\u2010\u2011 ]?(?:perform|deliver)\w*", clause, re.I) if p else ():
+                defence = re.search(r"\bconced|\bdefen[cs]", clause, re.I)
+                if not defence and not re.search(r"\bgoals?\b|\bscor|\battack|\bfinish|\bxG\b", clause, re.I):
+                    continue
+                true = _against(p["ga"], p["xga"]) if defence else _against(p["gf"], p["xgf"])
+                if true != (1 if c[1].lower() == "over" else -1) * (-1 if defence else 1):
+                    bad.append(f"{m[named[0]]} {'concedes' if defence else 'scores'} {('about as many goals as', 'more goals than', 'fewer goals than')[true]} the chances were worth this season, so '{c[0]}' is wrong")
+            # "1.11 xG per away game, about their average"
+            side = (pack.get("performance") or {}).get(named[0]) if len(named) == 1 else None
+            level = _venue_level(side)
+            if level is not None:
+                c = re.search(rf"\b{side['venue']['xg']:.2f}\b(?P<gap>[^.;]{{0,45}}?)\b(?:(?P<low>below|less than|lower than|under)|(?P<high>above|more than|higher than)|(?P<same>about|mirrors?|matches|similar to|in line with|same as))\b[^.;,\d]{{0,30}}\baverage", clause, re.I)
+                said = None if not c else -1 if c["low"] else 1 if c["high"] else 0
+                if said is not None and said != level:
+                    bad.append(f"{m[named[0]]} creates {('about the same xG', 'more xG', 'less xG')[level]} {'at home' if named[0] == 'home' else 'away'} {('as', 'than', 'than')[level]} its average")
+    bad += [f"'{x.group(0).strip()}' is in none of the sources" for x in SUPERLATIVE.finditer(answer) if x.group(0).strip().lower() not in known.lower()]
+    return list(dict.fromkeys(bad))
+
+
+def unsupported_decimals(answer: str, known: str) -> list[str]:
+    """Decimals (xG, averages) that none of the sources contain, also not after rounding: made up, or worked out by the model."""
+    num = r"(?<![\d.,])(\d{1,3}\.\d{1,3})(?![\d]|\.\d)"
+    have = {float(x) for x in re.findall(num, known)}
+    bad = []
+    for x in re.findall(num, re.sub(r"rating\s*(?:of\s*)?\d\.\d{1,2}", "", answer, flags=re.I)):          # ratings have their own check
+        half = 0.5 * 10 ** -len(x.split(".")[1])
+        if not any(abs(float(x) - h) <= half + 1e-9 for h in have):
+            bad.append(x)
+    return sorted(set(bad))
 
 
 def backwards_reasons(answer: str, pack: dict) -> list[str]:
@@ -341,10 +604,13 @@ def form_balance(pack: dict) -> str:
         rows.append(("points from the last five", team_research.points(ho), team_research.points(ao), "{}"))
     if len(hv) == len(av) == 5:
         rows.append((f"points from {m['home']}'s last five at home against {m['away']}'s last five away", team_research.points(hv), team_research.points(av), "{}"))
+    seasons = [((pack.get("performance") or {}).get(x) or {}).get("season") for x in ("home", "away")]
+    if all(seasons) and seasons[0]["league_id"] == seasons[1]["league_id"]:
+        rows.append(("xG created minus allowed a game this season", *((s["xgf"] - s["xga"]) / s["xg_games"] for s in seasons), "{:+.2f}"))
     if not rows:
         return ""
     lead = {m["home"]: sum(1 for r in rows if r[1] > r[2]), m["away"]: sum(1 for r in rows if r[2] > r[1])}
-    text = "; ".join(f"{r[0]} {r[3].format(r[1])} v {r[3].format(r[2])}" for r in rows)
+    text = "; ".join(f"{r[0]} {r[3].format(r[1])} v {r[3].format(r[2])} ({m['home'] + ' ahead' if r[1] > r[2] else m['away'] + ' ahead' if r[2] > r[1] else 'level'})" for r in rows)
     best = max(lead, key=lead.get)
     others = sum(v for k, v in lead.items() if k != best)
     if lead[best] == len(rows):
@@ -419,6 +685,11 @@ def render_facts(pack: dict, compact: bool = False, docs: list[dict] | None = No
         L.append("TEAM NEWS LIST: none stored (the match is not linked to BSD); rely on the articles")
     if form_balance(pack):
         L.append(form_balance(pack))
+    L.extend(_reading_lines(pack) if docs is not None else _performance_lines(pack, compact))
+    pts = performance_points(pack)
+    if pts:
+        L.append("POINTS FROM THE STATISTICS (worked out by the tool; the direction of each is right):")
+        L.extend("  " + x for x in pts)
     L.extend(_form_lines(pack, compact))
     L.extend(_situation_lines((pack.get("context") or {}).get("situation"), home, away))
     return "\n".join(L)
@@ -431,7 +702,8 @@ TASK = f"""Task: tell me how hard this match is to call and why, purely from tea
 For EACH team (home side first):
 1. TEAM NEWS, as accurate and recent as you can make it, from the club's own site, its press conference and its national and local media (outlet and date for every item): who is out, doubtful, suspended or back, with the reason and expected return, and the probable XI. Say for each item whether the club or manager confirmed it or it is only reported, and where sources disagree. Check every player in my list below against current reports: tell me which entries are confirmed, wrong or out of date.
 2. HOW KEY each absentee is (the data gives his minutes, goals + assists and rating), who replaces him and what changes.
-3. FORM: the last 5 games in all competitions, and the last 5 at home for the home side or away for the visitors. The data lists every game and how it was decided; check it, then explain it: how they won (comfortably, narrowly, late, from behind, helped by a penalty or red card), against what opposition, and whether the performances were better or worse than the results.
+3. FORM: the last 5 games in all competitions, and the last 5 at home for the home side or away for the visitors. The data lists every game and how it was decided; check it, then explain it: how they won (comfortably, narrowly, late, from behind, helped by a penalty or red card), and against what opposition.
+   PERFORMANCE: where the data has expected goals (xG, own side first) and PERFORMANCE lines, say what they mean in words: do the results flatter this team or sell it short, is its attack or its defence the problem, and is it a different team at home or away or against stronger sides. One game's xG is noisy, so rest on the run and the season.
 4. MOTIVATION AND ROTATION: what is at stake, games close to this one, players being rested, pressure on or change of the manager.
 Finish with a VERDICT: how hard the match is to call and the 3 to 5 biggest reasons, ranked, each resting on a named player, a result or a pattern in the form, and each saying which result it keeps alive (home win / draw / away win). If the evidence points clearly to one side, say that instead of forcing doubt.
 Rules: name the outlet and date for anything from the web, and mark your own inference as inference. Do not invent facts, quotes or statistics; if you cannot find something, say so. No pick and no certainty."""
@@ -443,7 +715,7 @@ def media_guide(pack: dict) -> str:
 
 def gemini_prompt(facts: str, guide: str = "") -> str:
     return ("I want to understand how hard a football match is to call. Below is what I have on both teams: who is out or doubtful and how key they are, the last five games of each side "
-            "(overall, and at home or away) with how each was decided, the table and the schedule. Use it, and use web search for the latest team news and anything missing.\n"
+            "(overall, and at home or away) with how each was decided, performance statistics where available, the table and the schedule. Use it, and use web search for the latest team news and anything missing.\n"
             + (guide + "\n" if guide else "") + "\n" + facts + "\n\n" + TASK)
 
 
@@ -472,8 +744,8 @@ MAX_SHARED = 4            # match previews
 MAX_READ = 4              # pages read in full for each club
 FOLLOWUPS = 2             # per club
 READER_CHARS = 11000
-SYNTH_CHARS = 11800
-FACTS_CAP = 6900          # the tool's own data in the final prompt; longer text is re-rendered compactly
+SYNTH_CHARS = 12900
+FACTS_CAP = 8000          # the tool's own data in the final prompt; longer text is re-rendered compactly
 NOTES_CAP = 3000
 UNREADABLE = ("youtube.com", "youtu.be", "/video/", "/videos/", "/watch", "facebook.com", "instagram.com", "tiktok.com")
 
@@ -572,20 +844,20 @@ READER_SYSTEM = ("You read football news about ONE club, named TEAM, before its 
                  "Reply in exactly this form, FOLLOWUPS first:\nFOLLOWUPS:\n- search query\nNOTES:\n- ...\n- ...")
 
 SYNTH_SYSTEM = ("You explain why ONE football match is hard to call, using ONLY three things: team news, performances and form. You receive FACTS (each side's absentees with their season importance, last five games overall "
-                "and last five at home or away with how each was decided, table, rest days), NOTES taken from articles about each club, and SOURCES with dates. The reader already knows every price: "
+                "and last five at home or away with how each was decided and its xG, PERFORMANCE statistics, table, rest days), NOTES taken from articles about each club, and SOURCES with dates. The reader already knows every price: "
                 "NEVER mention odds, prices, probabilities, bookmakers, handicaps, markets, betting or jackpots.\n"
                 "Answer in AT MOST 450 words, in exactly this structure:\n"
                 "**Verdict** - two sentences: how hard the match is to call (very hard / hard / fairly clear) and the main reason. Start from RECORDS COMPARED: if one team is ahead (or ahead or level) on every measure, name it as the stronger side and call the match 'fairly clear' unless its own absentees are clearly heavier; injuries of the weaker side make it clearer, not harder. Do not force doubt.\n"
-                "**Why it is hard to call** (when the verdict is 'fairly clear', title this part **What still leaves it open** instead) - 2 to 4 numbered reasons, most important first, no padding with minor absentees; at least one from the form or home/away record. Each rests on a named player, a result or a counted pattern from the form, says why it matters in THIS match, and ends with the result it keeps alive (home win / draw / away win). "
-                "Get the direction right: a player missing weakens HIS OWN team, so it keeps the draw or the OPPONENT's win alive, never his own team's win. A reason must say why the stronger side may NOT win; a fact that favours it belongs in the verdict.\n"
+                "**Why it is hard to call** (when the verdict is 'fairly clear', title this part **What still leaves it open** instead) - 2 to 4 numbered reasons, most important first, no padding with minor absentees; at least one from the form, the performance statistics or the home/away record. Each rests on a named player, a result or a counted pattern from the form, says why it matters in THIS match, and ends with the result it keeps alive (home win / draw / away win). "
+                "POINTS FROM THE STATISTICS are ready-made reasons: take the one or two that matter most, put them in your own words and keep the outcome each one gives; build no other reason on xG, ratings or averages. If RECORDS COMPARED lists no regular as out for a team, its absentees are not a reason and never 'key'. Who is ahead on a measure is written in RECORDS COMPARED: copy it. Get the direction right: a player missing weakens HIS OWN team, so it keeps the draw or the OPPONENT's win alive, never his own team's win. A reason must say why the stronger side may NOT win; a fact that favours it belongs in the verdict.\n"
                 "**Team news: HOME TEAM NAME** - at most 6 bullets in the order the FACTS list the players (the first ones matter most; never skip one with a quarter or more of the team's minutes, and say if the articles expect him back): name, out / doubtful / back, reason, how key he is (FACTS numbers), and how it is known: (confirmed), (reported), (sources disagree) or (BSD list only). Use no other label. End with its [n]; a bullet without one must be (BSD list only). Leave out anything the NOTES call (unverified), and write no filler bullets.\n"
                 "**Team news: AWAY TEAM NAME** - the same.\n"
-                "**How they are playing** - one bullet a team, two sentences: how it has been winning or losing (narrowly, late, from behind, against weak or strong sides) and what its last five at home (home side) or away (visitors) add. "
+                "**How they are playing** - one bullet a team, two or three sentences: how it has been winning or losing (narrowly, late, from behind, against weak or strong sides), what its games at home (home side) or away (visitors) add, and what its PERFORMANCE line says about goals against chances: keep its MORE / about / FEWER exactly. Mostly words; at most two numbers a bullet. "
                 "The full game list is printed under your answer, so do not list the games.\n"
                 "**Still unknown** - one to three things: the player or lineup to check before kickoff.\n"
                 "Rules: cite every web claim as [n]; FACTS need no citation. A rating rank is not a scoring rank. How many wins or defeats were by one goal, who scored first and clean sheets may only be copied from the counted FORM lines. Counts and records may only be copied from the FACTS, never counted or added up yourself, and never say 'all', 'every' or 'always' about goals or games unless the FACTS count it that way. 'stronger/weaker opponent' compares ratings with that team only. Season statistics (minutes, goals, assists, ratings, shares) may ONLY be copied from the FACTS lines under OUT/DOUBTFUL. "
                 "A player FACTS marks 'not named in any article found' is (BSD list only) unless the NOTES say otherwise; where FACTS and NOTES conflict about a player, say so. "
-                "Keep every fact under its own team: the players of each club are those FACTS list under it. A player's position is the one the FACTS give. Never invent names, quotes, statistics, positions or lineups; if something is not covered write 'not found'. Flag news older than a week. "
+                "Keep every fact under its own team: the players of each club are those FACTS list under it. A player's position is the one the FACTS give. PERFORMANCE and xG numbers may only be copied with the same meaning, never calculated or compared with each other. In a game line xG is own side first. Never invent names, quotes, statistics, positions or lineups; if something is not covered write 'not found'. Flag news older than a week. "
                 "Do not call a match a derby or a rivalry unless the FACTS say 'local derby' or a source says so. Label anything you infer (inference) and keep it rare. No pick, no tip. Be brief and finish every section.")
 
 
@@ -769,7 +1041,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         await llm.ledger.check(3)
         progress("Gathering each team's form and team news")
         await ensure_fresh(matchup_id, progress)
-        pack = await build_pack(matchup_id)
+        pack = await add_performance(await build_pack(matchup_id), progress)
         m = pack["match"]
         media = local_media.media_for(m["league"])
         pref = preferred_domains() + (media["outlets"] if media else [])
@@ -879,14 +1151,16 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
             full_notes = "\n\n".join(f"#### {m[side]}\n{notes_by[side]}" for side in ("home", "away"))
             step_name[0] = "Writing the verdict"
             progress(step_name[0])
+            room = min(SYNTH_CHARS, (llm.client.tpm - 1700 - 60) * 3 - len(SYNTH_SYSTEM))          # a lower GROQ_TPM shortens the message instead of stopping the run
             used = _cited(notes) | {d["n"] for d in follow_docs}
-            ask = synth_message(facts, notes, [d for d in all_docs if d["n"] in used] or all_docs, follow_docs, SYNTH_CHARS)
+            ask = synth_message(facts, notes, [d for d in all_docs if d["n"] in used] or all_docs, follow_docs, room)
             known = "\n".join([facts] + [f"{d['title']} {d['page'] or ''} {d['content']}" for d in all_docs] + [team_research.game_line(e) for x in ("home", "away") for part in _entries(pack, x) for e in part])
 
             def problems(text):
                 return ([f"season statistic not in the FACTS: {x}" for x in unsupported_stats(text, facts)] + [f"score found in none of the sources: {x}" for x in unsupported_scores(text, known)]
                         + [f"share or total found in none of the sources, never add players together: {x}" for x in unsupported_shares(text, known)]
-                        + false_margin_claims(text, pack) + backwards_reasons(text, pack) + [f"this player is at the other club: {x}" for x in fix_team_sections(text, pack)[1]])
+                        + [f"number found in none of the sources, copy numbers and never calculate them: {x}" for x in unsupported_decimals(text, known)]
+                        + wrong_comparisons(text, pack, known) + false_margin_claims(text, pack) + backwards_reasons(text, pack) + [f"this player is at the other club: {x}" for x in fix_team_sections(text, pack)[1]])
             out = await _chat(SYNTH_SYSTEM, ask, max_tokens=1700, temperature=0.2, reasoning=settings.groq_reasoning)
             if out.get("truncated") and settings.groq_reasoning != "low":      # cut off (reasoning used the budget): once more with light reasoning
                 progress(step_name[0], "the first attempt was cut off; trying again")
@@ -897,7 +1171,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
                 progress(step_name[0], f"{len(wrong)} error(s) found by the tool's checks")
                 try:
                     tail = "\n\nYour first attempt had these errors; write the whole answer again without them:\n- " + "\n- ".join(x[:160] for x in wrong[:5])
-                    second = await _chat(SYNTH_SYSTEM, ask[: SYNTH_CHARS - len(tail)] + tail if len(ask) + len(tail) > SYNTH_CHARS else ask + tail, max_tokens=1700, temperature=0.2, reasoning="low")
+                    second = await _chat(SYNTH_SYSTEM, ask[: room - len(tail)] + tail if len(ask) + len(tail) > room else ask + tail, max_tokens=1700, temperature=0.2, reasoning="low")
                     if not second.get("truncated") and len(problems(clean_answer(second["text"]))) < len(wrong):
                         out = second
                 except AiError as exc:
@@ -907,6 +1181,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         usage.update(writer=out.get("usage"), style=STYLE)
         verdict, cut = strip_market(clean_answer(out["text"]))
         verdict = re.sub(r" ?\[(?:FA|F|FACTS?)\](?: ?\(derived from[^)]*\))?", "", verdict)
+        verdict = tidy_emphasis(verdict)
         verdict, moved = fix_team_sections(verdict, pack, all_docs)
         verdict = re.sub(r"\(named\)", "(reported)", re.sub(r"\(conflict\)", "(sources disagree)", re.sub(r"\((?:facts|bsd|bsd list)\)", "(BSD list only)", verdict, flags=re.I), flags=re.I), flags=re.I)
         if cut or moved:
@@ -923,9 +1198,12 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         shares = unsupported_shares(verdict, known)
         if shares:
             warnings.append("the answer quotes shares or totals found in none of its sources (" + ", ".join(shares[:6]) + ")")
-        warnings.extend("wrong claim in the answer: " + x for x in false_margin_claims(verdict, pack))
+        made_up = unsupported_decimals(verdict, known)
+        if made_up:
+            warnings.append("the answer quotes numbers found in none of its sources (" + ", ".join(made_up[:6]) + ")")
+        warnings.extend("wrong claim in the answer: " + x for x in false_margin_claims(verdict, pack) + wrong_comparisons(verdict, pack, known))
         warnings.extend("a reason in the answer is the wrong way round: " + x for x in backwards_reasons(verdict, pack))
-        answer = "\n\n".join(x for x in (verdict.strip(), absentee_section(pack, all_docs), form_section(pack)) if x)
+        answer = "\n\n".join(x for x in (verdict.strip(), absentee_section(pack, all_docs), performance_section(pack), form_section(pack)) if x)
         cited = _cited(verdict)
         sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
                    for d in all_docs]

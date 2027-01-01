@@ -267,7 +267,7 @@ def test_render_facts_includes_the_situation():
     for needle in ("OCCASION: Round 16", "COACHES: Liverpool: Coach A (usually 4-2-3-1); Tottenham: Coach B",
                    "TABLE Liverpool: position 4, 26 pts from 15, goal difference +6, in the Champions League places", "TABLE Tottenham: position 12",
                    "SCHEDULE Liverpool (3.0 days of rest before this match): last game: 2026-12-16 Cup Rivals (H) W 4-2 [League Cup, Quarterfinals] | next: 2026-12-26 Hull (A) in 7 d",
-                   "RECORDS COMPARED (Liverpool v Tottenham; each side's own games, not meetings between them): league points a game 1.73 v 1.33. Liverpool is ahead on every measure."):
+                   "RECORDS COMPARED (Liverpool v Tottenham; each side's own games, not meetings between them): league points a game 1.73 v 1.33 (Liverpool ahead). Liverpool is ahead on every measure."):
         assert needle in t, needle
     assert "SCHEDULE Tottenham" not in t and "None" not in t and "Ref Eree" not in t and "rain" not in t
 
@@ -309,6 +309,15 @@ def test_claims_about_one_goal_margins_are_checked_against_the_games():
     assert len(f("- Liverpool won two of four but both defeats came by a single goal; they fight.", pack)) == 1
     assert len(f("Liverpool have lost twice, each by a single goal", pack)) == 1 and "1-3 v Hull" in f("Liverpool have lost twice, each by a single goal", pack)[0]
     assert f("Liverpool: all wins by one goal, one of two defeats by one goal", pack) == [] and f("Tottenham: every defeat by one goal", pack) == [] and f("Liverpool lost once by one goal", pack) == []
+
+
+def test_a_wrong_count_of_one_goal_games_is_caught():
+    pack = squad_pack()
+    g = lambda res, score: {"result": res, "score": score, "opponent": "Hull", "date": "d", "home": True}
+    pack["context"]["research"]["form"] = {"home": {"overall": [], "venue": [g("D", "1-1"), g("W", "1-0"), g("W", "3-0"), g("W", "2-1"), g("W", "3-0")]}, "away": {"overall": [], "venue": []}}
+    f = match_brief.false_margin_claims
+    assert len(f("Three of Liverpool’s last five home victories were by a single goal", pack)) == 1
+    assert f("Two of Liverpool’s last five home games were won by a single goal", pack) == [] and f("Liverpool won three of their last five, two of them by a single goal", pack) == []
 
 
 def test_invented_shares_and_totals_are_flagged():
@@ -433,9 +442,9 @@ def test_messages_respect_the_size_caps():
     docs = [{**doc(i, f"https://x.test/{i}", content="c" * 900), "page": "p" * 2600 if i <= 4 else None} for i in range(1, 11)]
     msg = match_brief.reader_message(pack, "home", docs, 11000)
     assert len(msg) <= 11000 and msg.startswith("TEAM: Liverpool\nMATCH: Liverpool (home) vs Tottenham (away)") and "[1] " in msg and "PROVIDER LIST of Liverpool's absentees: Hurt D (injured, Knee)" in msg
-    # the biggest prompts fit under Groq's per-minute estimate (7,000), so no call can be refused as too large
-    assert llm.estimate_tokens(match_brief.READER_SYSTEM, "x" * match_brief.READER_CHARS) + 1500 <= 7000
-    assert llm.estimate_tokens(match_brief.SYNTH_SYSTEM, "x" * match_brief.SYNTH_CHARS) + 1700 <= 7000
+    # the biggest prompts fit under the per-minute pace (7,600 of Groq's 8,000), so no call can be refused as too large
+    assert llm.estimate_tokens(match_brief.READER_SYSTEM, "x" * match_brief.READER_CHARS) + 1500 <= 7600
+    assert llm.estimate_tokens(match_brief.SYNTH_SYSTEM, "x" * match_brief.SYNTH_CHARS) + 1700 <= 7600
     big = match_brief.synth_message("F" * 5000, "N" * 4000, docs, docs[:3], 9000)
     assert len(big) <= 9000 and "SOURCES:" in big and big.rstrip().endswith("how hard is this match to call, and why?")
     small = match_brief.synth_message("facts", "", docs[:2], [], 15000)
@@ -829,3 +838,165 @@ async def test_a_cut_off_verdict_is_written_again_with_light_reasoning(wired, mo
     wired["groq"]._transport = httpx.MockTransport(lambda req: httpx.Response(200, json={"model": "m", "choices": [{"message": {"content": "partial"}, "finish_reason": "length"}], "usage": {"total_tokens": 900}}))
     out = await match_brief.run_ask(7)
     assert any("cut off" in w for w in out["warnings"])
+
+
+# ----------------------------------------------------------------------------------------------- performance statistics
+def split(n, ppg=1.5, gf=1.2, ga=1.1, xg=1.34, **kw):
+    return {"matches": n, "ppg": ppg, "gf": gf, "ga": ga, "xg": xg, "shots": 12.4, "on_target": 4.6, "big_chances": 2.0, "box_touches": 25.0, "possession": 51.4, **kw}
+
+
+def perf(**kw):
+    return {"estimated": False, "overall": split(10), "venue": split(4, gf=0.5), "vs_stronger": split(6, ppg=0.8), "vs_weaker": split(4, ppg=2.25), "rating": {"attack": (18, 20), "defence": (14, 20)},
+            "season": {"league_id": 1, "position": 18, "played": 18, "xg_games": 18, "gf": 16, "ga": 29, "xgf": 23.0, "xga": 31.0, "created": (14, 20), "allowed": (17, 20)}, **kw}
+
+
+def game(date, opp, score, xg=None, home=True, event_id=1, tier=None):
+    a, b = (int(x) for x in score.split("-"))
+    e = {"event_id": event_id, "date": date, "opponent": opp, "home": home, "result": "W" if a > b else "D" if a == b else "L", "score": score, "competition": "league", "round": None,
+         "opp_rank": None, "opp_of": None, "opp_rating": None, "tier": tier, "detail": None}
+    return {**e, "xg": xg} if xg else e
+
+
+def form_pack(**over):
+    pack = fake_pack(**over)
+    ov = [game("2026-12-01", "Weak", "1-0", [0.4, 1.9], event_id=1), game("2026-12-05", "Mid", "1-1", [2.1, 0.6], event_id=2), game("2026-12-09", "Top", "0-2", [0.9, 1.0], event_id=3)]
+    pack["context"]["research"] = {"form": {"home": {"overall": ov, "venue": []}, "away": {"overall": [game("2026-12-02", "Hull", "2-0", home=False, event_id=4)], "venue": []}}, "squads": {}}
+    return pack
+
+
+def test_facts_carry_the_performance_of_both_sides():
+    facts = match_brief.render_facts(form_pack(performance={"home": perf(), "away": perf(season=None, rating=None, vs_stronger=split(0), estimated=True)}))
+    for needle in ("PERFORMANCE Liverpool (league games):", "created 23.0 xG (14th most of 20) and allowed 31.0 (17th fewest of 20) in 18 games; scored 16, conceded 29 = 7.0 fewer scored and 2.0 fewer conceded than the xG",
+                   "at home, last 4, a game: goals 0.50 for, 1.10 against, xG created 1.34, 12.4 shots, 4.6 on target, 2.0 big chances, 51% possession", "against teams above it in the table (6 games) 0.80 points a game",
+                   "attack 18th best, defence 14th best of 20", "PERFORMANCE Tottenham (league games, xG estimated by BSD):", "all its recent opponents are below it in the table", "xG 0.40-1.90"):
+        assert needle in facts, needle
+    assert "None" not in facts and not [w for w in NO_PRICES if w in facts.lower()]
+    short = match_brief.render_facts(form_pack(performance={"home": perf(), "away": None}), compact=True)
+    assert "all, last 10" not in short and "season: created 23.0 xG" in short and "result better than its chances: won 1-0 v Weak" in short
+
+
+def test_the_verdict_model_gets_the_statistics_in_words_and_points_the_right_way_round():
+    top = perf(season={**perf()["season"], "position": 1, "gf": 40, "ga": 10, "xgf": 30.0, "xga": 18.0, "created": (1, 20), "allowed": (3, 20)}, vs_weaker=split(9, ppg=1.2))
+    pack = form_pack(performance={"home": top, "away": perf(vs_stronger=split(6, ppg=1.5), venue=split(4, xg=0.9))})
+    facts = match_brief.render_facts(pack, docs=[])
+    for needle in ("PERFORMANCE of Liverpool: this season it has scored 40 goals from chances worth 30.0 xG, MORE than its chances were worth; it has conceded 10 from chances worth 18.0 xG, FEWER than",
+                   "it ranks 1st for chances created (1st = most) and 3rd for chances allowed (1st = fewest)", "today's opponent is below it in the table, and against such teams it took 1.20 points a game in its last 9",
+                   "away it creates 0.90 xG a game, less than its average of 1.34", "about what the chances it allowed were worth"):
+        assert needle in facts, needle
+    assert "shots" not in facts                                       # the table of numbers goes to the Gemini prompt only
+    pts = match_brief.performance_points(pack)
+    assert [x.split(" -> ")[1] for x in pts] == ["keeps the draw / away win alive"] * 3 + ["keeps the draw / away win alive"] * 2        # all against Liverpool, or for Tottenham
+    # one side ahead on every record: only what speaks against it is listed
+    ctx = {**pack["context"], "situation": SITUATION}
+    pts = match_brief.performance_points({**pack, "context": ctx})
+    assert "Liverpool is ahead on every measure" in match_brief.form_balance({**pack, "context": ctx}) and pts and not any("home win alive" in x for x in pts)
+    assert match_brief.performance_points(fake_pack()) == []
+
+
+def test_results_are_set_against_the_chances_by_code():
+    from app import team_research
+    ov = form_pack()["context"]["research"]["form"]["home"]["overall"]
+    assert team_research.xg_pattern(ov) == ("xG a game 1.13 created, 1.17 allowed; clearly better chances than the opponent in 1, clearly worse in 1; result better than its chances: won 1-0 v Weak; "
+                                            "result worse than its chances: drew 1-1 v Mid")
+    assert "(known for 1 of 2 games)" in team_research.xg_pattern([ov[0], game("2026-12-20", "X", "1-0")])
+    assert team_research.xg_pattern([game("2026-12-20", "X", "1-0")]) == ""
+    assert "xG 2.10-0.60" in match_brief.form_section(form_pack())
+
+
+def test_season_xg_joins_the_records_compared_only_within_one_league():
+    strong = perf(season={**perf()["season"], "xgf": 36.0, "xga": 18.0})
+    ctx = {**fake_pack()["context"], "situation": SITUATION}
+    t = match_brief.form_balance(fake_pack(context=ctx, performance={"home": strong, "away": perf()}))
+    assert "xG created minus allowed a game this season +1.00 v -0.44 (Liverpool ahead)" in t and "Liverpool is ahead on every measure" in t
+    other = perf(season={**perf()["season"], "league_id": 2})
+    assert "xG" not in match_brief.form_balance(fake_pack(context=ctx, performance={"home": strong, "away": other}))
+
+
+def test_wrong_leaders_and_invented_superlatives_are_caught():
+    strong = perf(season={**perf()["season"], "xgf": 36.0, "xga": 18.0})
+    pack, f = fake_pack(performance={"home": strong, "away": perf()}), match_brief.wrong_comparisons
+    assert f("Tottenham lead on points per game and overall xG, but Liverpool are strong at home.", pack, "") == ["Liverpool, not Tottenham, is ahead on xG this season"]
+    assert f("Liverpool are ahead on xG; Tottenham lead on recent points.", pack, "") == [] and f("Tottenham lead the table. Liverpool have more xG.", pack, "") == []
+    assert len(f("They create 2.49 xG per away game, the highest of any visitor, yet lose.", pack, "")) == 1 and f("the best defence in the league", pack, "It has The Best Defence in the League.") == []
+    assert f("Tottenham lead on xG", fake_pack(), "") == []
+    # both score fewer (16 from 23.0) and concede about as many (29 from 31.0) goals as the chances were worth
+    even = fake_pack(performance={"home": perf(), "away": perf()})
+    assert f("- **Liverpool** - tight at home; they concede **FEWER** than the xG they allow, which is solid.", even, "") == ["Liverpool concedes about as many goals as the chances were worth this season"]
+    assert f("- Tottenham score fewer goals than their chances are worth.", even, "") == [] and len(f("- Tottenham score more than their xG.", even, "")) == 1
+    assert f("- Tottenham scored first in four of five and create more than their usual xG.", even, "") == []
+
+
+def test_live_sentences_about_the_statistics_are_judged_right():
+    f = match_brief.wrong_comparisons
+    season = lambda gf, xgf, ga, xga: {**perf()["season"], "gf": gf, "xgf": xgf, "ga": ga, "xga": xga, "xg_games": 15, "played": 15}
+    def pack(home, away, hs, as_, hv, av):
+        p = fake_pack(performance={"home": perf(season=season(*hs), venue=split(5, xg=hv[0]), overall=split(10, xg=hv[1])), "away": perf(season=season(*as_), venue=split(5, xg=av[0]), overall=split(10, xg=av[1]))})
+        p["match"] = {**p["match"], "home": home, "away": away}
+        return p
+    spain = pack("Real Sociedad", "Osasuna", (28, 25.5, 37, 31.5), (17, 23.1, 32, 27.8), (1.48, 1.63), (1.11, 1.47))
+    assert f("2. **Osasuna\u2019s away creation dip** \u2013 The visitors generate only 1.11 xG per away game, well below their 1.47 xG average, yet they have over\u2011performed their goal tally (17 goals from 23.1 xG).", spain, "") \
+        == ["Osasuna scores fewer goals than the chances were worth this season, so 'over\u2011performed' is wrong"]
+    assert f("Osasuna, away, create only 1.11 xG per game **about** their season average", spain, "") == ["Osasuna creates less xG away than its average"]
+    england = pack("Leeds United", "Everton", (27, 27.8, 14, 18.3), (18, 24.6, 25, 27.8), (2.46, 1.80), (1.26, 1.33))
+    for right in ("Everton have created 24.6 xG for only 18 goals this season, meaning their attack is under\u2011delivering.",
+                  "Leeds have conceded only 14 goals despite allowing 18.3 xG, indicating their defence may be over\u2011performing.",
+                  "Leeds United create 2.46 xG at home (well above their season average) and allow just 0.59.",
+                  "Everton: their away xG creation (1.26 per game) mirrors their overall average."):
+        assert f(right, england, "") == [], right
+
+
+def test_stray_bold_marks_and_copied_capitals_are_tidied():
+    f = match_brief.tidy_emphasis
+    assert f("**Form** \u2013 **conceding MORE** than it allows\nfine") == "**Form** \u2013 **conceding more** than it allows\nfine"
+    assert f("**Form** \u2013 they **concede more than") == "**Form** \u2013 they concede more than" and f("**FEWER** goals") == "**fewer** goals"
+
+
+def test_the_statistics_are_also_shown_in_words_under_the_verdict():
+    t = match_brief.performance_section(form_pack(performance={"home": perf(), "away": perf()}))
+    assert t.startswith("### Results against chances") and "- **Liverpool**: this season it has scored 16 goals from chances worth 23.0 xG, fewer than its chances were worth" in t
+    assert "#### What the statistics leave open" in t and ". Keeps the draw / home win alive." in t and "->" not in t and match_brief.performance_section(fake_pack()) == ""
+
+
+def test_numbers_the_model_worked_out_itself_are_flagged():
+    known = "xG 1.79-0.60, created 23.0 xG, 12.45 shots"
+    f = match_brief.unsupported_decimals
+    assert f("1.79 xG, about 1.8, 23.0 and 12.5; 0.6", known) == [] and f("rating 7.17 and 3 games, 2-1", known) == []
+    assert f("an xG of 2.4, a gap of 1.19", known) == ["1.19", "2.4"]
+
+
+@pytest.mark.asyncio
+async def test_add_performance_puts_each_games_xg_the_right_way_round(monkeypatch):
+    asked = []
+
+    async def performance(mid):
+        return {"home": perf(), "away": None}
+
+    async def game_xg(event_id):
+        asked.append(event_id)
+        if event_id == 2:
+            raise RuntimeError("boom")
+        return {"home": 1.5, "away": 0.5, "estimated": event_id == 4} if event_id != 3 else None
+    monkeypatch.setattr(match_brief.bsd_stats, "performance", performance)
+    monkeypatch.setattr(match_brief.bsd_stats, "game_xg", game_xg)
+    pack = form_pack()
+    for e in pack["context"]["research"]["form"]["home"]["overall"]:
+        e.pop("xg")
+    await match_brief.add_performance(pack)
+    h, a = (pack["context"]["research"]["form"][s]["overall"] for s in ("home", "away"))
+    assert h[0]["xg"] == [1.5, 0.5] and "xg" not in h[1] and "xg" not in h[2] and a[0]["xg"] == [0.5, 1.5] and a[0]["xg_estimated"] is True       # an away game: own side first
+    assert sorted(asked) == [1, 2, 3, 4] and pack["performance"]["home"]["season"]["xgf"] == 23.0
+
+    async def down(mid):
+        raise RuntimeError("no BSD")
+    monkeypatch.setattr(match_brief.bsd_stats, "performance", down)
+    assert "performance" not in await match_brief.add_performance(form_pack())          # the brief goes on without it
+    asked.clear()
+    await match_brief.add_performance(form_pack(linked=False))
+    assert asked == []
+
+
+def test_form_lists_stored_without_game_ids_are_read_again():
+    r = form_pack()["context"]["research"]
+    assert match_brief._without_ids(r) is False and match_brief._without_ids({}) is False
+    r["form"]["home"]["overall"][0].pop("event_id")
+    assert match_brief._without_ids(r) is True

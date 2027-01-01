@@ -111,7 +111,7 @@ def form_entry(f: dict, team_id, comp: dict | None, ratings: dict, own_rating: f
     mine, theirs = (hs, as_) if home else (as_, hs)
     r = ratings.get(opp_id) or {}
     lid = f.get("league_id")
-    entry = {"date": str(f["event_date"])[:10], "opponent": (f.get("away_team") if home else f.get("home_team")), "home": home,
+    entry = {"event_id": f.get("id"), "date": str(f["event_date"])[:10], "opponent": (f.get("away_team") if home else f.get("home_team")), "home": home,
              "result": "W" if mine > theirs else "D" if mine == theirs else "L", "score": f"{mine}-{theirs}",
              "competition": "league" if lid == main_league else (names.get(lid) or "another competition"), "round": f.get("round_name") or None,
              "opp_rank": r.get("rank_in_league") if lid == main_league else None, "opp_of": r.get("league_teams") if lid == main_league else None,
@@ -240,6 +240,31 @@ def form_pattern(entries: list[dict]) -> str:
     return "; ".join(bits)
 
 
+XG_GAP = 0.3           # expected goals: a smaller difference in one game says nothing
+
+
+def xg_text(e: dict) -> str:
+    return f"xG {e['xg'][0]:.2f}-{e['xg'][1]:.2f}{' (estimated)' if e.get('xg_estimated') else ''}"
+
+
+def xg_pattern(entries: list[dict]) -> str:
+    """Chances against results, counted up: the xG of the run and the games whose result does not fit the chances. Empty without xG."""
+    known = [(e, e["xg"][0] - e["xg"][1]) for e in entries if e.get("xg")]
+    if not known:
+        return ""
+    k = len(known)
+    out = [f"xG a game {sum(e['xg'][0] for e, _ in known) / k:.2f} created, {sum(e['xg'][1] for e, _ in known) / k:.2f} allowed" + ("" if k == len(entries) else f" (known for {k} of {len(entries)} games)"),
+           f"clearly better chances than the opponent in {sum(1 for _, d in known if d >= XG_GAP)}, clearly worse in {sum(1 for _, d in known if d <= -XG_GAP)}"]
+    named = lambda e: {"W": "won", "D": "drew", "L": "lost"}[e["result"]] + f" {e['score']} v {e['opponent']}"
+    lucky = [named(e) for e, d in known if d <= -XG_GAP and e["result"] != "L"]
+    unlucky = [named(e) for e, d in known if d >= XG_GAP and e["result"] != "W"]
+    if lucky:
+        out.append("result better than its chances: " + ", ".join(lucky))
+    if unlucky:
+        out.append("result worse than its chances: " + ", ".join(unlucky))
+    return "; ".join(out)
+
+
 def points(entries: list[dict]) -> int:
     return sum({"W": 3, "D": 1, "L": 0}[e["result"]] for e in entries)
 
@@ -250,7 +275,7 @@ def game_line(e: dict) -> str:
     where = "home" if e["home"] else "away"
     comp = "" if e["competition"] == "league" else f", {e['competition']}{' ' + e['round'] if e.get('round') else ''}"
     strength = ", ".join(x for x in (f"{_ordinal(e['opp_rank'])} of {e['opp_of']}" if e.get("opp_rank") else "", {"stronger": "stronger team by rating", "weaker": "weaker team by rating", "similar": "similar rating"}.get(e.get("tier"), "")) if x)
-    how = how_decided(e)
+    how = how_decided(e) + ([xg_text(e)] if e.get("xg") else [])
     return f"**{word} {e['score']}** v {e['opponent']} ({where}, {e['date']}{comp}){' · opponent ' + strength if strength else ''}" + (" · " + "; ".join(how) if how else "")
 
 
