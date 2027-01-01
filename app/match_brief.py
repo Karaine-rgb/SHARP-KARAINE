@@ -524,7 +524,7 @@ def unsupported_shares(answer: str, known: str) -> list[str]:
 def drop_labels(text: str) -> str:
     """The names of the FACTS lines, when the model cites them like a source."""
     text = re.sub(r" ?[\[(](?:see )?(?:WHAT WEIGHS ON EACH TEAM|WHAT MAKES IT A TOUGH CALL|RECORDS COMPARED|POINTS FROM THE STATISTICS|ON BALANCE|PERFORMANCE)[\])]", "", text)
-    return re.sub(r"(?<=[\w)\]%*]) +(?=[.,;](?:\s|$))", "", text)
+    return re.sub(r"(?<=[\w)\]%*])[ \u00a0\u2009\u202f]+(?=[.,;](?:\s|$))", "", text)
 
 
 def tidy_emphasis(text: str) -> str:
@@ -1171,7 +1171,7 @@ def strip_answer(text: str) -> tuple[str, int]:
     part = re.sub(r"\bthe (?:betting )?market(?= (?:is )?(?:uncertain|unsure|unclear|hard|difficult|open|split)\b)", "the outcome", x.group(0).rstrip(), flags=re.I)
     parts = re.split(r"(?<=[.!?;])\s+", part)
     keep = [p for p in parts if not PRICE.search(p)]
-    return a + " ".join(keep) + x.group(0)[len(part):] + b, na + nb + len(parts) - len(keep)
+    return a + " ".join(keep) + x.group(0)[len(x.group(0).rstrip()):] + b, na + nb + len(parts) - len(keep)
 
 
 def preferred_domains() -> list[str]:

@@ -1236,6 +1236,8 @@ def test_slips_of_the_live_run_in_the_bookie_part():
     line = BOOKIE.format("EVENLY MATCHED TEAMS", "xG")
     out, n = match_brief.strip_answer(line + " This split makes the market uncertain, which is why the bookmaker likely chose it [WHAT MAKES IT A TOUGH CALL]. The market undervalues them.")
     assert match_brief.drop_labels(out) == line + " This split makes the outcome uncertain, which is why the bookmaker likely chose it." and n == 1
+    assert match_brief.drop_labels("a jackpot\u202f.") == "a jackpot."
+    assert match_brief.strip_answer(line + " It makes the market uncertain.\n\n**Why it is hard to call**")[0].endswith("the outcome uncertain.\n\n**Why it is hard to call**")
     assert match_brief.drop_labels("four points . Then 1.5 xG , fine") == "four points. Then 1.5 xG, fine"
     # a good record against teams above is not a result that misleads
     p = burden_pack()
