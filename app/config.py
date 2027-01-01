@@ -17,6 +17,9 @@ def _env(name: str, default: str | None = None) -> str | None:
 
 
 class Settings:
+    # One password for the whole tool (app/auth.py). Empty = no sign-in, as before.
+    app_password: str = _env("APP_PASSWORD", "")
+
     # Supabase Postgres connection string, e.g.
     # postgresql://user:pass@host:5432/postgres
     database_url: str = _env("DATABASE_URL", "")

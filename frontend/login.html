@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sign in — Sharp Karaine</title>
+  <meta name="theme-color" content="#0c4a31" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/static/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icons/apple-180.png" />
+  <meta name="apple-mobile-web-app-title" content="Sharp Karaine" />
+  <style>
+    @font-face { font-family: "IBM Plex Sans"; src: url(/static/fonts/plex-latin.woff2) format("woff2"); font-weight: 400 700; font-display: swap; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; background: #edf2ef; color: #14231b; font: 17px/1.45 "IBM Plex Sans", "Segoe UI", system-ui, sans-serif; }
+    main { width: 100%; max-width: 400px; background: #fff; border: 1px solid #c8d4cd; border-radius: 12px; overflow: hidden; }
+    header { display: flex; align-items: center; gap: 14px; padding: 18px 22px; background: #0c4a31; color: #fff; }
+    header img { width: 48px; height: 48px; }
+    h1 { margin: 0; font-size: 23px; line-height: 1.2; }
+    form { padding: 22px; }
+    label { display: block; font-weight: 600; }
+    input[type="password"], input[type="text"] { width: 100%; margin-top: 6px; padding: 11px 12px; min-height: 48px; font: inherit; color: inherit; background: #fff; border: 1px solid #7f958a; border-radius: 8px; }
+    .show { display: flex; align-items: center; gap: 10px; margin: 14px 0 20px; font-weight: 400; min-height: 28px; }
+    .show input { width: 20px; height: 20px; accent-color: #00704a; }
+    button { width: 100%; min-height: 48px; font: inherit; font-weight: 700; color: #fff; background: #00704a; border: 0; border-radius: 8px; cursor: pointer; }
+    button:hover { background: #005a3b; }
+    :focus-visible { outline: 3px solid #0a5a9c; outline-offset: 2px; }
+    .error { margin: 0 0 16px; padding: 10px 12px; color: #b3201c; background: #fde8e6; border-radius: 8px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="/static/icons/icon-192.png" alt="" /><h1>Sharp Karaine</h1></header>
+    <form method="post" action="/login">
+      <!--ERROR-->
+      <input type="text" name="username" value="sharp-karaine" autocomplete="username" hidden />
+      <label>Password <input id="password" name="password" type="password" autocomplete="current-password" maxlength="200" required autofocus /></label>
+      <label class="show"><input id="show" type="checkbox" /> Show password</label>
+      <button type="submit">Sign in</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("show").onchange = (e) => { document.getElementById("password").type = e.target.checked ? "text" : "password"; };
+  </script>
+</body>
+</html>

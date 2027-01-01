@@ -2427,11 +2427,19 @@ document.addEventListener("pointerdown", (e) => {
 });
 
 async function init() {
-  await loadRounds();
-  await loadBsdStatus();
-  await loadBriefStatus();
-  await loadSummary();
-  await loadDownloadRounds();
+  for (;;) {
+    try {
+      await loadRounds();
+      await loadBsdStatus();
+      await loadBriefStatus();
+      await loadSummary();
+      await loadDownloadRounds();
+      break;
+    } catch (err) {
+      console.warn("could not load yet, trying again:", err); // opened without a connection, or the server is restarting
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  }
   connectWs();
   refreshStorageBanner();
   setInterval(refreshStorageBanner, 60000);
@@ -2441,5 +2449,9 @@ async function init() {
     if (!document.hidden) loadSummary().catch(() => {});
   }, 30000);
   setInterval(tickCountdowns, 1000);
+  // A phone stops timers in the background: show current numbers as soon as the app is looked at again.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) loadSummary().catch(() => {});
+  });
 }
 init();

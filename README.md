@@ -197,6 +197,25 @@ empty and special-market entries such as "Corners" and "Bookings" are not added)
    `$PORT`. The poller runs in-process on startup — no separate worker
    service needed.
 
+## Password and app
+
+**Password.** Set `APP_PASSWORD` as a Railway variable (10 characters or more). From then on every page, API call, download and the
+live connection needs a signed-in device (`app/auth.py`); only the sign-in page, `/healthz`, the manifest, the icons and the font are
+open, and a route added later is closed by default. Without the variable the tool is open to anyone with the link, and a red bar says so.
+
+- A device stays signed in for 90 days, renewed while it is in use. Nothing is stored in the database: the device holds a signed cookie.
+- **Changing `APP_PASSWORD` signs every device out.** Use that for a lost phone; *Settings > Sign out* only signs out the device in hand.
+- Eight wrong passwords from one address within 15 minutes (60 in total) make the sign-in page wait. Signed-in devices are not affected.
+- If Railway has a health check path, it must be `/healthz`: `/` answers with a redirect to the sign-in page.
+
+**App.** Chrome on Android: *Install app* (top bar or Settings) or ⋮ > *Install app*. Chrome or Edge on a computer: the install icon in the
+address bar. iPhone: Safari > Share > *Add to Home Screen* (it asks for the password once more there). Updates arrive with each Railway deploy.
+
+- `frontend/sw.js` keeps the screens (page, styles, scripts, font) on the device. It never keeps odds or any other data: without a connection
+  the app opens, says so, and loads by itself when the server is back. Numbers already on screen stay, with the time they are from.
+- `main.py` derives the version from the files themselves, so there is no `?v=` to raise by hand.
+- The chart library (Apache-2.0) and the font (OFL) are served from `frontend/`; the page contacts no other website.
+
 ## Smoke test (do this before trusting it)
 
 1. Start the app, open the dashboard, click **Discovery**, enter a known
