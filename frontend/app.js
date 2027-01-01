@@ -149,7 +149,7 @@ function toSeriesData(rows, valueField, timeField = "captured_at") {
 // so post-match review compares what was actually known at those moments,
 // not each match's own end-of-history point.
 // ---------------------------------------------------------------------------
-const CUTOFF_COLOR = { saturday: "#ffffff", sunday: "#5ac8fa" };
+const CUTOFF_COLOR = { saturday: "#14231b", sunday: "#0a5a9c" };
 const CUTOFF_LABEL = { saturday: "Sat", sunday: "Sun" };
 
 function valueAtOrBefore(rows, cutoffIso, field, timeField = "captured_at") {
@@ -247,7 +247,7 @@ function tickCountdowns() {
 let lastSummarySig = null;
 let summaryTimer = null;
 
-const STEAM_COLOR = "#ff2fa0";
+const STEAM_COLOR = "#e0218a";
 const SIDE_LABEL = { home: "Home", draw: "Draw", away: "Away" };
 
 // Early / late steam: a steam swing is "late" if it finished within 3 hours of
@@ -1686,11 +1686,11 @@ function makeChart(elId, store = charts) {
   const chart = LightweightCharts.createChart(el, {
     width: el.clientWidth,
     height: el.clientHeight,
-    layout: { background: { color: "#070e1b" }, textColor: "#a9c4e8", fontFamily: "monospace" },
-    grid: { vertLines: { color: "#12223a" }, horzLines: { color: "#12223a" } },
-    rightPriceScale: { borderColor: "#1c3354" },
-    leftPriceScale: { visible: false, borderColor: "#1c3354" },
-    timeScale: { borderColor: "#1c3354", timeVisible: true },
+    layout: { background: { color: "#ffffff" }, textColor: "#2b3c33", fontSize: 14, fontFamily: '"IBM Plex Sans", "Segoe UI", system-ui, sans-serif' },
+    grid: { vertLines: { color: "#e6ece8" }, horzLines: { color: "#e6ece8" } },
+    rightPriceScale: { borderColor: "#c8d4cd" },
+    leftPriceScale: { visible: false, borderColor: "#c8d4cd" },
+    timeScale: { borderColor: "#c8d4cd", timeVisible: true },
   });
   store.push(chart);
   return chart;
@@ -1806,23 +1806,23 @@ const MARGIN_MARKETS = {
   moneyline_main: {
     hasLine: false,
     picks: [
-      { price: "home_price", fair: "fair_home_prob", color: "#39ff88", label: (h) => `${h} (Home)` },
-      { price: "draw_price", fair: "fair_draw_prob", color: "#ffd60a", label: () => "Draw" },
-      { price: "away_price", fair: "fair_away_prob", color: "#ff9500", label: (h, a) => `${a} (Away)` },
+      { price: "home_price", fair: "fair_home_prob", color: "#00794a", label: (h) => `${h} (Home)` },
+      { price: "draw_price", fair: "fair_draw_prob", color: "#b88a00", label: () => "Draw" },
+      { price: "away_price", fair: "fair_away_prob", color: "#c42e08", label: (h, a) => `${a} (Away)` },
     ],
   },
   spread_main: {
     hasLine: true,
     picks: [
-      { price: "home_price", fair: "fair_home_prob", color: "#39ff88", label: (h) => `${h} (Home)` },
-      { price: "away_price", fair: "fair_away_prob", color: "#ff9500", label: (h, a) => `${a} (Away)` },
+      { price: "home_price", fair: "fair_home_prob", color: "#00794a", label: (h) => `${h} (Home)` },
+      { price: "away_price", fair: "fair_away_prob", color: "#c42e08", label: (h, a) => `${a} (Away)` },
     ],
   },
   total_main: {
     hasLine: true,
     picks: [
-      { price: "home_price", fair: "fair_home_prob", color: "#39ff88", label: () => "Over" },
-      { price: "away_price", fair: "fair_away_prob", color: "#ff9500", label: () => "Under" },
+      { price: "home_price", fair: "fair_home_prob", color: "#00794a", label: () => "Over" },
+      { price: "away_price", fair: "fair_away_prob", color: "#c42e08", label: () => "Under" },
     ],
   },
 };
@@ -1857,9 +1857,9 @@ function computeMarginRows(series, market) {
 }
 
 const MARGIN_VIEWS = [
-  { market: "moneyline_main", id: "1x2", name: "1X2", color: "#bf5af2" },
-  { market: "spread_main", id: "ah", name: "Asian handicap", color: "#38d6ff" },
-  { market: "total_main", id: "tot", name: "Total goals", color: "#ffd60a" },
+  { market: "moneyline_main", id: "1x2", name: "1X2", color: "#7a3fd0" },
+  { market: "spread_main", id: "ah", name: "Asian handicap", color: "#0a7cba" },
+  { market: "total_main", id: "tot", name: "Total goals", color: "#b88a00" },
 ];
 
 // The AH and goal-total lines can move, which changes what is being priced; one marker per change on the margin chart.
@@ -1871,7 +1871,7 @@ function lineChangeMarkers(series, market) {
     if (s.status === "suspended" || s.home_points == null) continue;
     const v = Number(s.home_points);
     if (prev !== null && v !== prev) {
-      out.push({ time: toUnixSeconds(s.captured_at), position: "belowBar", color: "#8fa8c8", shape: "square", text: `${prev > 0 && market === "spread_main" ? "+" : ""}${prev} → ${v > 0 && market === "spread_main" ? "+" : ""}${v}` });
+      out.push({ time: toUnixSeconds(s.captured_at), position: "belowBar", color: "#566a60", shape: "square", text: `${prev > 0 && market === "spread_main" ? "+" : ""}${prev} → ${v > 0 && market === "spread_main" ? "+" : ""}${v}` });
     }
     prev = v;
   }
@@ -2030,7 +2030,7 @@ function drawMarginChart(detail, market, id, color) {
   const show = (row, label) => {
     readout.innerHTML = row
       ? `<span class="dim">${label}</span> · Total margin <strong>${fmtMargin(row.total)}%</strong> · ` +
-        cfg.picks.map((p, i) => `<span style="color:${p.color}">${escapeHtml(p.label(home, away))}</span> ${fmtMargin(row[`pp_${i}`])} points, ${fmtMargin(row[`cost_${i}`])}% of stake, share ${sh(row, i)}`).join(" · ")
+        cfg.picks.map((p, i) => `<span class="pick"><span class="dot" style="background:${p.color}"></span><strong>${escapeHtml(p.label(home, away))}</strong></span> ${fmtMargin(row[`pp_${i}`])} points, ${fmtMargin(row[`cost_${i}`])}% of stake, share ${sh(row, i)}`).join(" · ")
       : "";
   };
   show(last, "latest");
@@ -2073,19 +2073,19 @@ function renderMarginSection(detail) {
   drawMarginCompare(results);
 }
 
-const COLOR_HOME = "#39ff88";
-const COLOR_DRAW = "#ffd60a";
-const COLOR_AWAY = "#ff9500";
-const COLOR_LINE = "#bf5af2";
+const COLOR_HOME = "#00794a";
+const COLOR_DRAW = "#b88a00";
+const COLOR_AWAY = "#c42e08";
+const COLOR_LINE = "#7a3fd0";
 
 // Move shapes (see velocity_shape() in app/signals.py) and the line colour each
 // one gets on the 1X2 fair-probability chart while it applies.
 const MOVE_SHAPES = {
-  steam: { color: "#ff2fa0", label: "Steam", desc: "fast move, mostly within the last few hours" },
-  building: { color: "#38d6ff", label: "Building", desc: "move still in progress" },
-  drift: { color: "#9b7bff", label: "Drift", desc: "older move that has gone quiet" },
-  reversal: { color: "#ff3b3b", label: "Reversal", desc: "recently backing off the move" },
-  swung_back: { color: "#f4f7ff", label: "Swung back", desc: "swung away from the opening line and came back" },
+  steam: { color: "#e0218a", label: "Steam", desc: "fast move, mostly within the last few hours" },
+  building: { color: "#0a8fd0", label: "Building", desc: "move still in progress" },
+  drift: { color: "#6a30cc", label: "Drift", desc: "older move that has gone quiet" },
+  reversal: { color: "#6b2a10", label: "Reversal", desc: "recently backing off the move" },
+  swung_back: { color: "#14231b", label: "Swung back", desc: "swung away from the opening line and came back" },
 };
 
 // Points inside a move's time span get that shape's colour; the segment ending
@@ -2136,7 +2136,7 @@ function renderMoveKey(timeline, detail) {
 // ---- Injury markers on the 1X2 fair-probability chart (from the team news this tool has stored)
 // A marker sits on the team's own line at the time THIS TOOL noticed the change; news is read every few hours near
 // kickoff, so the real change can be earlier. Descriptive only: a marker next to a price move does not show a cause.
-const INJURY_COLOR = { baseline: "#8fa8c8", out: "#ff5c5c", back: "#39ff88" };
+const INJURY_COLOR = { baseline: "#566a60", out: "#c8201e", back: "#00794a" };
 
 function injuryMarkerText(e) {
   const n = e.players.length;
@@ -2407,7 +2407,7 @@ function connectWs() {
 }
 
 // ---------------------------------------------------------------------------
-// Interactive polish: click ripple on buttons, cursor-follow light on buttons/cards
+// Click ripple on buttons
 // ---------------------------------------------------------------------------
 
 document.addEventListener("pointerdown", (e) => {
@@ -2420,18 +2420,6 @@ document.addEventListener("pointerdown", (e) => {
   ripple.style.top = `${e.clientY - rect.top}px`;
   btn.appendChild(ripple);
   ripple.addEventListener("animationend", () => ripple.remove());
-});
-
-let lightFrame = null;
-document.addEventListener("pointermove", (e) => {
-  const el = e.target.closest && e.target.closest(".btn, .card");
-  if (!el || lightFrame) return;
-  lightFrame = requestAnimationFrame(() => {
-    lightFrame = null;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    el.style.setProperty("--my", `${e.clientY - rect.top}px`);
-  });
 });
 
 async function init() {
