@@ -1946,7 +1946,7 @@ function linkCharts(a, aSeries, b, bSeries, valueOf, onTime) {
   cross(b, a, aSeries);
 }
 
-const MARGIN_AXIS_WIDTH = 80; // same on both margin charts, so a moment sits at the same place in each
+const MARGIN_AXIS_WIDTH = 88; // same on both margin charts, so a moment sits at the same place in each
 
 // Per market, two linked charts. Upper: LEFT axis, dashed lines: the total margin (%) and each pick's margin (pp); RIGHT axis, solid lines: each pick's
 // share of the total margin (%). Lower, solid lines: each pick's margin as % of stake, on its own axis because a longshot can reach 30% and would
