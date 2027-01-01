@@ -142,6 +142,11 @@ read those tables, sentences about odds or betting are cut from the articles bef
   5. a last call writes the verdict: how hard the match is to call, 2-4 reasons with the result each keeps alive, team news for each side, how they are playing, what is still unknown.
      When one side is ahead on every record it is told to say "fairly clear" and not to force doubt.
   Cost: up to 13 Tavily credits (of 1,000 a month), 3-4 Groq requests and about 14,000-20,000 tokens (of 200,000 a day).
+- **More negatively affected** (right under the verdict): which team has more against it going into the match, or that it is about equal, and why. The tool first compares five things (`burdens`): season minutes lost to
+  absentees (with and without the doubtful ones), rest, points from the last five, the home side's home run against the visitors' away run, and xG created minus allowed; small differences count as level. BSD's
+  absence list is corrected with what the articles confirm (`article_changes`: a squad player out, or a listed one back, cited and without doubt). The AI follows that balance and explains it. It may name the
+  other team only for cited news that the comparison does not have; otherwise the answer is sent back once and then carries a warning. A close balance is marked **(slightly)**. If the AI names no team, the tool's
+  own line takes its place. The comparison is printed under the verdict (**What weighs on each team**). It describes what hurts a team and has not been tested as a prediction.
 - **Team stats in the question** (`add_performance`): season xG created and allowed with the place in the league, recent averages at home (home side) or away (visitors), points against teams above and below it in the
   table, and the xG of every game in the form lists. The small model misread a table of numbers in live runs (a per-game figure against a five-game total, the wrong side ahead on xG), so the code does the reading: it gets
   sentences such as "18 goals from chances worth 24.6 xG, fewer than its chances were worth" and ready-made points that already name the result each keeps alive (`performance_points`). The same sentences are printed

@@ -499,6 +499,16 @@ def false_margin_claims(answer: str, pack: dict) -> list[str]:
                 right = {n for d in diffs for n in (d.count(1), d.count(-1), d.count(1) + d.count(-1))}
                 if diffs and said not in right:
                     bad.append(f"'{c[0]}' does not match the game lists")
+            # "2 defeats by a single goal" ("two of their three defeats by ..." counts something else)
+            for c in re.finditer(r"\b(one|two|three|four|five|[1-5]) (?:narrow )?(wins?|victor\w+|defeats?|loss(?:es)?) by (?:just |only )?(?:a )?(?:single|one)[\s\-‑]goal", clause, re.I):
+                if re.search(r"\bof\b[^,;.]{0,12}$", clause[: c.start()], re.I):
+                    continue
+                sign = 1 if c[2].lower().startswith(("w", "v")) else -1
+                named = [x for x in ("home", "away") if names_team(clause, pack["match"][x])] or [x for x in ("home", "away") if names_team(line, pack["match"][x])] or ["home", "away"]
+                lists = [part for x in named for part in _entries(pack, x) if part]
+                right = {sum(1 for e in part if int(e["score"].split("-")[0]) - int(e["score"].split("-")[1]) == sign) for part in lists}
+                if lists and (WORD_NUMBERS.get(c[1].lower()) or int(c[1])) not in right:
+                    bad.append(f"'{c[0]}' does not match the game lists")
     return list(dict.fromkeys(bad))
 
 
@@ -509,6 +519,11 @@ def unsupported_shares(answer: str, known: str) -> list[str]:
     pct = lambda t: set(re.findall(r"(\d+(?:\.\d+)?) ?%", t))
     ga = lambda t: set(re.findall(r"(\d+) goals?(?:,| \+| and|,? plus) (\d+) assists?", t))
     return sorted(f"{x}%" for x in pct(a) - pct(k)) + sorted(f"{g} goals + {s} assists" for g, s in ga(a) - ga(k))
+
+
+def drop_labels(text: str) -> str:
+    """The names of the FACTS lines, when the model cites them like a source."""
+    return re.sub(r" ?[\[(](?:see )?(?:WHAT WEIGHS ON EACH TEAM|RECORDS COMPARED|POINTS FROM THE STATISTICS|ON BALANCE|PERFORMANCE)[\])]", "", text)
 
 
 def tidy_emphasis(text: str) -> str:
@@ -559,6 +574,9 @@ def wrong_comparisons(answer: str, pack: dict, known: str) -> list[str]:
                 said = None if not c else -1 if c["low"] else 1 if c["high"] else 0
                 if said is not None and said != level:
                     bad.append(f"{m[named[0]]} creates {('about the same xG', 'more xG', 'less xG')[level]} {'at home' if named[0] == 'home' else 'away'} {('as', 'than', 'than')[level]} its average")
+    # "xG created (+0.57) versus allowed (-0.01)": two teams' differences read as one team's two figures
+    if re.search(r"(?<!minus )(?<!minus[-‑])\ballowed\b[ (]{1,3}[-−‑–]0?\.?\d", answer, re.I):
+        bad.append("the xG differences are one number for each team (created minus allowed), not one team's created and allowed")
     bad += [f"'{x.group(0).strip()}' is in none of the sources" for x in SUPERLATIVE.finditer(answer) if x.group(0).strip().lower() not in known.lower()]
     return list(dict.fromkeys(bad))
 
@@ -630,6 +648,250 @@ def form_balance(pack: dict) -> str:
     return out
 
 
+OUT_WORDS = r"\b(?:out|absent|suspended|injured|ruled out|unavailable|misses|miss|sidelined|banned)\b"
+BACK_WORDS = r"\b(?:back|fit|available|cleared|recovered|returned|returns)\b"
+NOT_SURE = r"\b(?:doubt\w*|unverified|uncertain|unclear|may|might|could|hopes?|hoped|expected to miss|if|not (?:confirmed|mentioned|fit|available|out|injured|suspended|back)|no (?:mention|confirmation|injury|info\w*)|contradict\w*|disagree\w*|unlikely)\b"
+
+
+def article_changes(pack: dict, notes: dict) -> dict:
+    """What the articles settle that BSD's list does not have, read from the notes by this code: a squad player confirmed out, or a listed one confirmed back.
+    Only a bullet about one known squad player, with a citation, without any doubt in it, and that no other bullet contradicts. An absence needs the word
+    'confirmed' or two articles."""
+    found = {}
+    squads = ((pack.get("context") or {}).get("research") or {}).get("squads") or {}
+    for side in ("home", "away"):
+        says: dict[str, dict] = {}
+        listed = [a["name"] for a in ((pack.get("news") or {}).get("absences") or {}).get(side) or [] if a.get("name")]
+        for line in (notes.get(side) or "").split("\n"):
+            line = line.replace("*", "")
+            head = re.match(r"\s*[-•]\s+(?P<name>[^–—:(\[,]{3,40}?)\s*(?:\s[-–—]\s|[:(])\s*(?P<rest>.+)", line)
+            if not head:
+                continue
+            who = _tokens(head["name"])
+            same = [p for p in squads.get(side) or [] if who and (who <= _tokens(p["name"]) or _tokens(p["name"]) <= who)]
+            if len(same) != 1:
+                continue
+            status, cites = head["rest"][:60], list(dict.fromkeys(re.findall(r"\[\d{1,2}\]", line)))
+            out, back = re.search(OUT_WORDS, status, re.I), re.search(BACK_WORDS, status, re.I)
+            row = says.setdefault(same[0]["name"], {"out": [], "back": [], "doubt": False, "sure": False})
+            if re.search(NOT_SURE, line, re.I) or (out and back):
+                row["doubt"] = True
+            elif cites and (out or back):
+                row["out" if out else "back"] += [c for c in cites if c not in row["out" if out else "back"]]
+                row["sure"] = row["sure"] or bool(re.search(r"\bconfirm", line, re.I))
+        found[side] = []
+        for name, r in says.items():
+            on_list = any(_tokens(name) <= _tokens(x) or _tokens(x) <= _tokens(name) for x in listed)
+            if r["doubt"] or (r["out"] and r["back"]):
+                continue
+            if r["out"] and (r["sure"] or len(r["out"]) >= 2):
+                found[side].append({"name": name, "kind": "out", "cite": "".join(r["out"][:3]), "listed": on_list})
+            elif r["back"] and on_list:
+                found[side].append({"name": name, "kind": "back", "cite": "".join(r["back"][:3]), "listed": True})
+    return found
+
+
+def _missing(pack: dict, side: str) -> dict | None:
+    """What a side's absentees are worth, in season minutes of one ever-present player (1.0), split into out and uncertain: doubtful, or an injury BSD
+    expects to be over by matchday. Changes that the articles confirm are applied. Players without minutes this season do not count: the team has been
+    playing without them."""
+    n = pack.get("news") or {}
+    squad = (((pack.get("context") or {}).get("research") or {}).get("squads") or {}).get(side)
+    if not n.get("linked") or not squad:
+        return None
+    changes = (pack.get("article_changes") or {}).get(side) or []
+    told = lambda name, kind: any(c["kind"] == kind and (_tokens(c["name"]) <= _tokens(name) or _tokens(name) <= _tokens(c["name"])) for c in changes)
+    day, out = pack["match"]["kickoff"].strftime("%Y-%m-%d"), {"out": [], "unsure": []}
+    extra = [{"player_id": p["id"], "name": p["name"], "availability": "out"} for c in changes if c["kind"] == "out" and not c["listed"] for p in squad if p["name"] == c["name"]]
+    for r in team_research.absentee_rows(n["absences"][side] + extra, squad):
+        if r.get("minutes_share") and not told(r["name"], "back"):
+            unsure = (r["status"] == "doubtful" or (r["status"] != "suspended" and r.get("return") and str(r["return"])[:10] <= day)) and not told(r["name"], "out")
+            out["unsure" if unsure else "out"].append((r["name"], r["minutes_share"]))
+    return {k: {"sum": sum(s for _, s in v), "names": [nm for nm, s in v if s >= 0.1][:4]} for k, v in out.items()}
+
+
+def _change_text(pack: dict) -> str:
+    c = [(x, y) for x in ("home", "away") for y in (pack.get("article_changes") or {}).get(x) or []]
+    name = lambda x, y: f"{y['name']} of {pack['match'][x]} {y['cite']}"
+    added, back = [name(x, y) for x, y in c if y["kind"] == "out" and not y["listed"]], [name(x, y) for x, y in c if y["kind"] == "back"]
+    return ("; counted from the articles, not on BSD's list: " + ", ".join(added) if added else "") + ("; not counted, back according to the articles: " + ", ".join(back) if back else "")
+
+
+def burdens(pack: dict) -> list[dict]:
+    """What weighs on each side before this match, factor by factor: {what, more: home | away | None (about level, or it depends), text}.
+    Small differences count as level; a factor without data for both sides is left out."""
+    m, out = pack["match"], []
+    worse = lambda h, a, gap: None if abs(h - a) < gap - 1e-9 else "home" if h > a else "away"        # the higher value is the heavier burden
+    miss = {x: _missing(pack, x) for x in ("home", "away")}
+    if all(miss.values()):
+        sure = {x: miss[x]["out"]["sum"] for x in miss}
+        full = {x: sure[x] + miss[x]["unsure"]["sum"] for x in miss}
+        a, b = worse(sure["home"], sure["away"], 0.25), worse(full["home"], full["away"], 0.25)
+        who = lambda x, k: f" ({', '.join(miss[x][k]['names'])})" if miss[x][k]["names"] else ""
+        text = "regulars' worth of season minutes lost, where 1.0 is one player who has played every minute: " + " v ".join(f"{m[x]} {sure[x]:.1f}{who(x, 'out')}" for x in ("home", "away"))
+        if any(miss[x]["unsure"]["sum"] >= 0.05 for x in miss):
+            text += "; if the doubtful players miss out too: " + " v ".join(f"{m[x]} {full[x]:.1f}{who(x, 'unsure')}" for x in ("home", "away"))
+        out.append({"what": "players missing", "more": a if a == b else None, "depends": a != b, "text": text + _change_text(pack)})
+    sch = (((pack.get("context") or {}).get("situation") or {}).get("schedule")) or {}
+    rest = {x: -sch[x]["last"][-1]["days"] if (sch.get(x) or {}).get("last") else None for x in ("home", "away")}
+    if None not in rest.values():
+        side = worse(-rest["home"], -rest["away"], 1.0) if min(rest.values()) < 4.5 else None          # a day less matters after a short break only
+        out.append({"what": "rest", "more": side, "text": f"days since the last game: {m['home']} {rest['home']:.1f} v {m['away']} {rest['away']:.1f}"})
+    (ho, hv), (ao, av) = _entries(pack, "home"), _entries(pack, "away")
+    pts = team_research.points
+    if len(ho) == len(ao) == 5:
+        out.append({"what": "last five games", "more": worse(-pts(ho), -pts(ao), 3), "text": f"points: {m['home']} {pts(ho)} v {m['away']} {pts(ao)}"})
+    if len(hv) == len(av) == 5:
+        out.append({"what": "home and away run", "more": worse(-pts(hv), -pts(av), 3), "text": f"points from the last five: {m['home']} at home {pts(hv)} v {m['away']} away {pts(av)}"})
+    s = [((pack.get("performance") or {}).get(x) or {}).get("season") for x in ("home", "away")]
+    if all(s) and s[0]["league_id"] == s[1]["league_id"]:
+        d = [(x["xgf"] - x["xga"]) / x["xg_games"] for x in s]
+        out.append({"what": "chances this season", "more": worse(-d[0], -d[1], 0.3), "text": f"xG created minus allowed a game: {m['home']} {d[0]:+.2f} v {m['away']} {d[1]:+.2f}"})
+    return out
+
+
+def burden_balance(rows: list[dict]) -> tuple[str | None, str]:
+    """Which side has more against it, and how clearly. 'clearly': at least two factors against it, none against the other, and the absences do not hang
+    on doubtful players. 'slightly': more factors against it, without the absences pointing the other way. Otherwise no difference worth a name."""
+    n = {x: sum(1 for r in rows if r["more"] == x) for x in ("home", "away")}
+    if n["home"] == n["away"]:
+        return None, "even"
+    side, other = ("home", "away") if n["home"] > n["away"] else ("away", "home")
+    missing = next((r for r in rows if r["what"] == "players missing"), {})
+    if missing.get("more") == other:
+        return None, "even"
+    return side, "clearly" if n[side] >= 2 and not n[other] and not missing.get("depends") else "slightly"
+
+
+def _balance_text(pack: dict, rows: list[dict]) -> str:
+    side, how = burden_balance(rows)
+    return f"{how} more against {pack['match'][side]}" if side else "no clear difference"
+
+
+def _burden_count(pack: dict, rows: list[dict]) -> str:
+    n = {x: sum(1 for r in rows if r["more"] == x) for x in ("home", "away")}
+    open_ = len(rows) - sum(n.values())
+    return f"more against {pack['match']['home']} on {n['home']}, more against {pack['match']['away']} on {n['away']}" + (f", level or open on {open_}" if open_ else "")
+
+
+def _burden_label(pack: dict, r: dict) -> str:
+    return f"more against {pack['match'][r['more']]}" if r["more"] else "depends on the doubtful players" if r.get("depends") else "about level"
+
+
+def _burden_kind(rows: list[dict], side: str) -> str | None:
+    """Whether what is against a side is its team news, its form or both (None: neither)."""
+    news = any(r["more"] == side for r in rows if r["what"] == "players missing")
+    form = any(r["more"] == side for r in rows if r["what"] in FORM_FACTORS)
+    return "both" if news and form else "team news" if news else "form" if form else None
+
+
+def burden_facts(pack: dict) -> str:
+    rows = burdens(pack)
+    if not rows:
+        return ""
+    return ("WHAT WEIGHS ON EACH TEAM (worked out by the tool from BSD's data and the absences and returns that the articles confirm): "
+            + "; ".join(f"{r['what']}: {_burden_label(pack, r)} ({r['text']})" for r in rows) + f". Count: {_burden_count(pack, rows)}. ON BALANCE: {_balance_text(pack, rows)}."
+            + "".join(f" What is against {pack['match'][x]} is " + {"form": "form, not team news.", "team news": "team news, not form.", "both": "both its team news and its form."}[k] for x in ("home", "away") if (k := _burden_kind(rows, x))))
+
+
+def burden_section(pack: dict) -> str:
+    """The same comparison shown under the verdict, so that the AI's judgement can be checked at a glance."""
+    rows = burdens(pack)
+    if not rows:
+        return ""
+    return "\n".join(["### What weighs on each team", "Worked out by the tool, not by the AI, from BSD's data and the absences and returns that the articles confirm. More against a team does not mean that it will lose.",
+                      *(f"- **{r['what'][0].upper() + r['what'][1:]}: {_burden_label(pack, r)}.** {r['text'] if r['text'].startswith('xG') else r['text'][0].upper() + r['text'][1:]}." for r in rows),
+                      f"- **On balance: {_balance_text(pack, rows)}** ({_burden_count(pack, rows)}). The factors are not equally important, so this is a guide and not a score."])
+
+
+FORM_FACTORS = ("last five games", "home and away run", "chances this season")
+AFFECTED = re.compile(r"^[ \t#*]*More negatively affected\b[ \t*]*:?[ \t*]*(?P<who>[^\n]*?)(?:\*\*|\s[-–—]\s|$)(?P<why>.*(?:\n(?![ \t]*(?:\*\*|#|\d+[.)]))[^\n]*)*)", re.I | re.M)
+EQUAL = re.compile(r"\b(?:equal(?:ly)?|neither|both|level|even)\b", re.I)
+
+
+def affected_side(answer: str, pack: dict) -> str | None:
+    """Which team the answer names as more negatively affected: home, away, equal, or None when it does not say."""
+    x = AFFECTED.search(answer)
+    if not x:
+        return None
+    named = [s for s in ("home", "away") if names_team(x["who"], pack["match"][s])]
+    return named[0] if len(named) == 1 else "equal" if EQUAL.search(x["who"]) else None
+
+
+def _newer_news(why: str, pack: dict) -> bool:
+    """Whether the text cites an article for something BSD's list does not have: a listed player back, a doubtful one ruled out, or another player missing."""
+    listed = {x: {r["name"] for r in (pack.get("news") or {}).get("absences", {}).get(x) or []} for x in ("home", "away")}
+    unsure = {nm for x in listed if (k := _missing(pack, x)) for nm in k["unsure"]["names"]}
+    counted = {c["name"] for x in listed for c in (pack.get("article_changes") or {}).get(x) or []}
+    for part in re.split(r"(?<=[.;])\s+(?!\[)", why.replace("*", "")):
+        if not re.search(r"\[\d{1,2}\]", part):
+            continue
+        has = lambda names: any(_tokens(nm.split()[-1]) <= _tokens(part) for nm in names if nm)
+        if has(counted):                                # already part of the comparison
+            continue
+        if has(listed["home"] | listed["away"]):
+            if re.search(r"\b(?:back|fit|available|returns?|returned|cleared|recovered)\b", part, re.I):
+                return True
+            if has(unsure) and re.search(r"\b(?:out|confirm\w*|miss(?:es|ing)?|injur\w+)\b", part, re.I) and not re.search(r"\bdoubt\w*|\bunverified\b|\bunclear\b", part, re.I):
+                return True
+        elif re.search(r"\b(?:out|injur\w+|suspen\w+|ill(?:ness)?|miss(?:es|ing)?|sacked|unavailable)\b", part, re.I):
+            return True
+    return False
+
+
+def affected_problems(answer: str, pack: dict) -> list[str]:
+    """The line must be there and name a team. It follows the tool's balance, unless it cites news that BSD's list does not have."""
+    said = affected_side(answer, pack)
+    if said is None:
+        return ["the line '**More negatively affected: TEAM NAME**' (or 'about equal') is missing"]
+    why, rows = AFFECTED.search(answer)["why"], burdens(pack)
+    recent = next((r["more"] for r in rows if r["what"] == "last five games"), None)
+    for clause in re.split(r"(?<=[.;])\s+|,? (?:but|while|whereas|yet|although|though)\b", why.replace("*", "")):
+        named = [x for x in ("home", "away") if names_team(clause, pack["match"][x])]
+        if recent and len(named) == 1 and named[0] != recent and re.search(r"\b(?:poor\w*|weak\w*|worse|bad)\b[ ,\w]{0,12}\bform\b", clause, re.I):
+            return [f"the recent form is worse at {pack['match'][recent]}, not {pack['match'][named[0]]} (points from the last five)"]
+    if _newer_news(why, pack):
+        return []
+    side, how = burden_balance(rows)
+    if side and said != side and not (said == "equal" and how == "slightly"):
+        return [f"WHAT WEIGHS ON EACH TEAM is on balance {how} more against {pack['match'][side]}: name that team, or cite the article with news that changes it"]
+    if said in ("home", "away"):
+        main = re.search(r"\b(?:mainly|mostly|primarily|chiefly|largely)\b[^.;,]{0,25}?\b(team[ \-‑]news|form|absen\w+|injur\w+)\b", why.replace("*", ""), re.I)
+        kind = _burden_kind(rows, said)
+        denied = re.search(r"\b(?:rather than|not)\b[^.;,]{0,12}?\b(?:form|team[ \-‑]news)\b", why.replace("*", ""), re.I)
+        if kind == "both":
+            return [f"both team news and form are against {pack['match'][said]} (WHAT WEIGHS ON EACH TEAM), so do not rule one of them out"] if main and denied else []
+        if main and kind and (main[1].lower() == "form") != (kind == "form"):
+            reason = "the players missing are not heavier there" if kind == "form" else "its form is not worse"
+            return [f"what is against {pack['match'][said]} is mainly {kind}, not {main[1].lower()}: {reason} (WHAT WEIGHS ON EACH TEAM)"]
+    return []
+
+
+def one_team_left_out(answer: str, pack: dict) -> list[str]:
+    """'How they are playing' must cover both teams; a live run described only one."""
+    x = re.search(r"^[ \t#*]*How they are playing\b(.*?)(?=^[ \t#*]*Still unknown|\Z)", answer, re.I | re.M | re.S)
+    return [f"'How they are playing' says nothing about {pack['match'][s]}" for s in ("home", "away") if not names_team(x[1], pack["match"][s])] if x else []
+
+
+def ensure_affected(answer: str, pack: dict) -> str:
+    """A close call is marked as one; and when the model left the line out, the tool's own line takes its place."""
+    rows, said = burdens(pack), affected_side(answer, pack)
+    if said is not None:
+        x = AFFECTED.search(answer)
+        if said == "equal" or burden_balance(rows) == (said, "clearly") or re.search(r"slight|narrow", x["who"], re.I):
+            return answer
+        at = x.end("who")
+        return answer[:at] + " (slightly)" + answer[at:]
+    answer = AFFECTED.sub("", answer)
+    if not rows:
+        line = "**More negatively affected: not known** - there is not enough data on both teams to compare them."
+    else:
+        side, how = burden_balance(rows)
+        line = f"**More negatively affected: {pack['match'][side] + (' (slightly)' if how == 'slightly' else '') if side else 'about equal'}** - worked out by the tool, as the AI did not say: {_burden_count(pack, rows)}."
+    at = re.search(r"^[ \t#*]*(?:Why it is hard|What still leaves)", answer, re.I | re.M)
+    return (answer[: at.start()].rstrip() + "\n\n" + line + "\n\n" + answer[at.start():]) if at else answer.rstrip() + "\n\n" + line
+
+
 def absentee_section(pack: dict, docs: list[dict] | None = None) -> str:
     """The full absence list shown under the verdict, written by this code: BSD's status, how key the player is, and which articles name him."""
     n = pack.get("news")
@@ -685,6 +947,8 @@ def render_facts(pack: dict, compact: bool = False, docs: list[dict] | None = No
         L.append("TEAM NEWS LIST: none stored (the match is not linked to BSD); rely on the articles")
     if form_balance(pack):
         L.append(form_balance(pack))
+    if burden_facts(pack):
+        L.append(burden_facts(pack))
     L.extend(_reading_lines(pack) if docs is not None else _performance_lines(pack, compact))
     pts = performance_points(pack)
     if pts:
@@ -706,6 +970,7 @@ For EACH team (home side first):
    PERFORMANCE: where the data has expected goals (xG, own side first) and PERFORMANCE lines, say what they mean in words: do the results flatter this team or sell it short, is its attack or its defence the problem, and is it a different team at home or away or against stronger sides. One game's xG is noisy, so rest on the run and the season.
 4. MOTIVATION AND ROTATION: what is at stake, games close to this one, players being rested, pressure on or change of the manager.
 Finish with a VERDICT: how hard the match is to call and the 3 to 5 biggest reasons, ranked, each resting on a named player, a result or a pattern in the form, and each saying which result it keeps alive (home win / draw / away win). If the evidence points clearly to one side, say that instead of forcing doubt.
+Right after the verdict, say WHICH TEAM IS MORE NEGATIVELY AFFECTED going into this match, or that it is about equal: weigh the players missing and how key they are, rest, form, the home or away run and the performances, say whether it is mainly team news or mainly form, and give the strongest point the other way.
 Rules: name the outlet and date for anything from the web, and mark your own inference as inference. Do not invent facts, quotes or statistics; if you cannot find something, say so. No pick and no certainty."""
 
 
@@ -726,7 +991,7 @@ def round_prompt(blocks: list[str], label: str | None, guide: str = "") -> str:
             "For each club, get the news from its own country's national and local media in the local language (name the outlet and date), not only English-language sources.\n\n" + body +
             f"\n\nTask: for EACH match give a short entry (about 150 words) with a difficulty rating (low / medium / high) purely from team news, performances and form. {NO_MARKET} "
             "Cover for each team: who is out, doubtful or back (confirmed by the club or only reported) and how key they are; how the last five games were won or lost, overall and at home (home side) or away (visitors), "
-            "and against what opposition; motivation and rotation. Then the main reasons the match is hard to call, each naming the result it keeps alive. Then list the matches from hardest to easiest to call. "
+            "and against what opposition; motivation and rotation. Say which team is more negatively affected (absences, rest, form), or that it is about equal, and why. Then the main reasons the match is hard to call, each naming the result it keeps alive. Then list the matches from hardest to easiest to call. "
             "Name an outlet and date for anything from the web and mark inference as inference. Do not invent facts; say when you cannot find something. Give no picks and no certainty.")
 
 
@@ -744,7 +1009,7 @@ MAX_SHARED = 4            # match previews
 MAX_READ = 4              # pages read in full for each club
 FOLLOWUPS = 2             # per club
 READER_CHARS = 11000
-SYNTH_CHARS = 12900
+SYNTH_CHARS = 12350
 FACTS_CAP = 8000          # the tool's own data in the final prompt; longer text is re-rendered compactly
 NOTES_CAP = 3000
 UNREADABLE = ("youtube.com", "youtu.be", "/video/", "/videos/", "/watch", "facebook.com", "instagram.com", "tiktok.com")
@@ -846,13 +1111,14 @@ READER_SYSTEM = ("You read football news about ONE club, named TEAM, before its 
 SYNTH_SYSTEM = ("You explain why ONE football match is hard to call, using ONLY three things: team news, performances and form. You receive FACTS (each side's absentees with their season importance, last five games overall "
                 "and last five at home or away with how each was decided and its xG, PERFORMANCE statistics, table, rest days), NOTES taken from articles about each club, and SOURCES with dates. The reader already knows every price: "
                 "NEVER mention odds, prices, probabilities, bookmakers, handicaps, markets, betting or jackpots.\n"
-                "Answer in AT MOST 450 words, in exactly this structure:\n"
+                "Answer in AT MOST 500 words, in exactly this structure:\n"
                 "**Verdict** - two sentences: how hard the match is to call (very hard / hard / fairly clear) and the main reason. Start from RECORDS COMPARED: if one team is ahead (or ahead or level) on every measure, name it as the stronger side and call the match 'fairly clear' unless its own absentees are clearly heavier; injuries of the weaker side make it clearer, not harder. Do not force doubt.\n"
+                "**More negatively affected: TEAM NAME** (or **More negatively affected: about equal**) - two or three sentences: which team has more against it going into this match, and why. Follow ON BALANCE in WHAT WEIGHS ON EACH TEAM; name the other team only if the NOTES have news that list lacks (a listed player back, a doubtful one ruled out, another absence), and cite it [n]. Say which players or results weigh most, whether it is mainly team news, mainly form or both (the FACTS line says which), and the strongest point the other way. This is about what hurts a team, not about who wins.\n"
                 "**Why it is hard to call** (when the verdict is 'fairly clear', title this part **What still leaves it open** instead) - 2 to 4 numbered reasons, most important first, no padding with minor absentees; at least one from the form, the performance statistics or the home/away record. Each rests on a named player, a result or a counted pattern from the form, says why it matters in THIS match, and ends with the result it keeps alive (home win / draw / away win). "
-                "POINTS FROM THE STATISTICS are ready-made reasons: take the one or two that matter most, put them in your own words and keep the outcome each one gives; build no other reason on xG, ratings or averages. If RECORDS COMPARED lists no regular as out for a team, its absentees are not a reason and never 'key'. Who is ahead on a measure is written in RECORDS COMPARED: copy it. Get the direction right: a player missing weakens HIS OWN team, so it keeps the draw or the OPPONENT's win alive, never his own team's win. A reason must say why the stronger side may NOT win; a fact that favours it belongs in the verdict.\n"
+                "POINTS FROM THE STATISTICS are ready-made reasons: take the one or two that matter most, put them in your own words and keep the outcome each one gives; build no other reason on xG, ratings or averages. If neither RECORDS COMPARED nor the articles have a regular out for a team, its absentees are not a reason and never 'key'. Who is ahead on a measure is written in RECORDS COMPARED: copy it. Get the direction right: a player missing weakens HIS OWN team, so it keeps the draw or the OPPONENT's win alive, never his own team's win. A reason must say why the stronger side may NOT win; a fact that favours it belongs in the verdict.\n"
                 "**Team news: HOME TEAM NAME** - at most 6 bullets in the order the FACTS list the players (the first ones matter most; never skip one with a quarter or more of the team's minutes, and say if the articles expect him back): name, out / doubtful / back, reason, how key he is (FACTS numbers), and how it is known: (confirmed), (reported), (sources disagree) or (BSD list only). Use no other label. End with its [n]; a bullet without one must be (BSD list only). Leave out anything the NOTES call (unverified), and write no filler bullets.\n"
                 "**Team news: AWAY TEAM NAME** - the same.\n"
-                "**How they are playing** - one bullet a team, two or three sentences: how it has been winning or losing (narrowly, late, from behind, against weak or strong sides), what its games at home (home side) or away (visitors) add, and what its PERFORMANCE line says about goals against chances: keep its MORE / about / FEWER exactly. Mostly words; at most two numbers a bullet. "
+                "**How they are playing** - one bullet for EACH of the two teams, two or three sentences: how it has been winning or losing (narrowly, late, from behind, against weak or strong sides), what its games at home (home side) or away (visitors) add, and what its PERFORMANCE line says about goals against chances: keep its MORE / about / FEWER exactly. Mostly words; at most two numbers a bullet. "
                 "The full game list is printed under your answer, so do not list the games.\n"
                 "**Still unknown** - one to three things: the player or lineup to check before kickoff.\n"
                 "Rules: cite every web claim as [n]; FACTS need no citation. A rating rank is not a scoring rank. How many wins or defeats were by one goal, who scored first and clean sheets may only be copied from the counted FORM lines. Counts and records may only be copied from the FACTS, never counted or added up yourself, and never say 'all', 'every' or 'always' about goals or games unless the FACTS count it that way. 'stronger/weaker opponent' compares ratings with that team only. Season statistics (minutes, goals, assists, ratings, shares) may ONLY be copied from the FACTS lines under OUT/DOUBTFUL. "
@@ -963,7 +1229,8 @@ def clean_answer(text: str) -> str:
         inner = m.group(1)
         nums = re.findall(r"\[(\d{1,2})\]", inner) or re.findall(r"^\s*(\d{1,2})\b", inner)       # 【NOTE [11]】 -> [11]; 【9†L1-L3】 -> [9]
         return "".join(f"[{n}]" for n in nums[:2]) if nums else "(facts)"
-    return re.sub(r"【([^】]*)】", fix, text)
+    text = re.sub(r"【([^】]*)】", fix, text)
+    return re.sub(r"\[(\d{1,2}(?:\s*[,;‑–-]\s*\d{1,2})+)\]", lambda m: "".join(f"[{n}]" for n in re.findall(r"\d+", m[1])), text)          # [5‑12‑9] -> [5][12][9]
 
 
 def _plain(text: str) -> str:
@@ -1143,6 +1410,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
                         docs[r["url"]] = {**r, "n": next(number), "page": None, "side": side}
                         follow_docs.append(docs[r["url"]])
             all_docs = list(docs.values())
+            pack["article_changes"] = article_changes(pack, notes_by)
             facts = render_facts(pack, docs=all_docs)
             if len(facts) > FACTS_CAP:                   # keep the notes and sources from being crowded out: the compact form of the facts
                 facts = render_facts(pack, compact=True, docs=all_docs)
@@ -1157,7 +1425,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
             known = "\n".join([facts] + [f"{d['title']} {d['page'] or ''} {d['content']}" for d in all_docs] + [team_research.game_line(e) for x in ("home", "away") for part in _entries(pack, x) for e in part])
 
             def problems(text):
-                return ([f"season statistic not in the FACTS: {x}" for x in unsupported_stats(text, facts)] + [f"score found in none of the sources: {x}" for x in unsupported_scores(text, known)]
+                return (affected_problems(text, pack) + one_team_left_out(text, pack) + [f"season statistic not in the FACTS: {x}" for x in unsupported_stats(text, facts)] + [f"score found in none of the sources: {x}" for x in unsupported_scores(text, known)]
                         + [f"share or total found in none of the sources, never add players together: {x}" for x in unsupported_shares(text, known)]
                         + [f"number found in none of the sources, copy numbers and never calculate them: {x}" for x in unsupported_decimals(text, known)]
                         + wrong_comparisons(text, pack, known) + false_margin_claims(text, pack) + backwards_reasons(text, pack) + [f"this player is at the other club: {x}" for x in fix_team_sections(text, pack)[1]])
@@ -1181,11 +1449,13 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
         usage.update(writer=out.get("usage"), style=STYLE)
         verdict, cut = strip_market(clean_answer(out["text"]))
         verdict = re.sub(r" ?\[(?:FA|F|FACTS?)\](?: ?\(derived from[^)]*\))?", "", verdict)
-        verdict = tidy_emphasis(verdict)
+        verdict = tidy_emphasis(drop_labels(verdict))
         verdict, moved = fix_team_sections(verdict, pack, all_docs)
         verdict = re.sub(r"\(named\)", "(reported)", re.sub(r"\(conflict\)", "(sources disagree)", re.sub(r"\((?:facts|bsd|bsd list)\)", "(BSD list only)", verdict, flags=re.I), flags=re.I), flags=re.I)
         if cut or moved:
             logger.info("removed from the answer for %s: %s betting sentence(s), wrong-club lines %s", matchup_id, cut, moved)
+        warnings.extend("check the AI's view of the more affected team: " + x for x in affected_problems(verdict, pack) if affected_side(verdict, pack))
+        verdict = ensure_affected(verdict, pack)
         fake = unsupported_stats(verdict, facts)
         unsure = [x for x in moved if x.endswith(("squad data)", "no article given)"))]
         if unsure:
@@ -1203,7 +1473,7 @@ async def run_ask(matchup_id: int, progress=lambda step, detail="": None) -> dic
             warnings.append("the answer quotes numbers found in none of its sources (" + ", ".join(made_up[:6]) + ")")
         warnings.extend("wrong claim in the answer: " + x for x in false_margin_claims(verdict, pack) + wrong_comparisons(verdict, pack, known))
         warnings.extend("a reason in the answer is the wrong way round: " + x for x in backwards_reasons(verdict, pack))
-        answer = "\n\n".join(x for x in (verdict.strip(), absentee_section(pack, all_docs), performance_section(pack), form_section(pack)) if x)
+        answer = "\n\n".join(x for x in (verdict.strip(), burden_section(pack), absentee_section(pack, all_docs), performance_section(pack), form_section(pack)) if x)
         cited = _cited(verdict)
         sources = [{"n": d["n"], "title": d["title"], "url": d["url"], "published": d["published"], "cited": d["n"] in cited, "read_in_full": d["page"] is not None}
                    for d in all_docs]

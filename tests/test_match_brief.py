@@ -453,7 +453,7 @@ def test_messages_respect_the_size_caps():
 
 # ----------------------------------------------------------------------------------------------- the research run
 READER_REPLY = "FOLLOWUPS:\n- Van Dijk knee injury update\nNOTES:\n- Van Dijk doubtful with a knee problem [1]\n- Spurs without a win in three [2]"
-WRITER_REPLY = "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three 【2】"
+WRITER_REPLY = "**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three 【2】\n\n**More negatively affected: Liverpool** - its defence is short of players [1]."
 
 
 class FakeDB:
@@ -535,7 +535,7 @@ async def test_run_ask_treats_both_clubs_alike_and_writes_one_answer(wired):
     assert "FACTS:\nMATCH: Liverpool (home)" in w and "LIVERPOOL (home side):\n- Van Dijk doubtful" in w and "TOTTENHAM (away side):" in w and "SOURCES:\n[1] " in w
     assert not [x for x in NO_PRICES if x in w.lower()]
     # the answer: the model's verdict, then the parts this code writes; citations normalised, sources flagged
-    assert out["answer"].startswith("**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]\n\n### Who is out or doubtful, full list") and "- Hurt D (injured, Knee" in out["answer"]
+    assert out["answer"].startswith("**Team news**\n- Van Dijk is doubtful [1]\n- Spurs winless in three [2]\n\n**More negatively affected: Liverpool (slightly)** - its defence is short of players [1].\n\n### Who is out or doubtful, full list") and "- Hurt D (injured, Knee" in out["answer"]
     assert out["notes"].startswith("#### Liverpool\n- Van Dijk doubtful") and "#### Tottenham" in out["notes"]
     assert {s["n"] for s in out["sources"] if s["cited"]} == {1, 2} and any(s["read_in_full"] for s in out["sources"]) and all("junk" not in s["url"] for s in out["sources"])
     assert len({s["url"] for s in out["sources"]}) == len({s["n"] for s in out["sources"]}) == len(out["sources"])
@@ -1000,3 +1000,171 @@ def test_form_lists_stored_without_game_ids_are_read_again():
     assert match_brief._without_ids(r) is False and match_brief._without_ids({}) is False
     r["form"]["home"]["overall"][0].pop("event_id")
     assert match_brief._without_ids(r) is True
+
+
+# ----------------------------------------------------------------------------------------------- which team is more negatively affected
+def burden_pack(home_out=(), away_out=(), rest=(3.0, 3.0), form=("WWWWW", "LLLLL"), xg=(0.5, -0.2)):
+    """Absentees as (name, minutes of 900, status, expected return)."""
+    squad = lambda rows: [{"id": i, "name": r[0], "apps": 10, "min": r[1], "goals": 1, "assists": 0, "rating": 7.0} for i, r in enumerate(rows)] + [{"id": 99, "name": "Ever Present", "apps": 10, "min": 900, "goals": 2, "assists": 1, "rating": 7.1}]
+    absent = lambda rows: [{"player_id": i, "name": r[0], "availability": r[2], "injury_type": "", "expected_return": r[3] if len(r) > 3 else None, "position": "M"} for i, r in enumerate(rows)]
+    score = {"W": "1-0", "D": "1-1", "L": "0-1"}
+    runs = {x: [game(f"2026-12-0{i + 1}", "Opp", score[c]) for i, c in enumerate(f)] for x, f in zip(("home", "away"), form)}
+    last = lambda d: {"last": [{"date": "d", "opponent": "o", "home": True, "competition": "league", "round": None, "days": -d, "result": "W 1-0"}], "next": []}
+    season = lambda d: perf(season={**perf()["season"], "xgf": 18 * (1 + d), "xga": 18.0})
+    pack = fake_pack(performance={"home": season(xg[0]), "away": season(xg[1])})
+    pack["context"] = {"situation": {"schedule": {"home": last(rest[0]), "away": last(rest[1])}},
+                       "research": {"form": {x: {"overall": r, "venue": r} for x, r in runs.items()}, "squads": {"home": squad(home_out), "away": squad(away_out)}}}
+    pack["news"] = {**pack["news"], "lineups": None, "absences": {"home": absent(home_out), "away": absent(away_out)}}
+    return pack
+
+
+def more(pack):
+    return {r["what"]: r["more"] for r in match_brief.burdens(pack)}
+
+
+def test_what_weighs_on_each_team_is_compared_the_right_way_round():
+    p = burden_pack(home_out=[("Key Man", 810, "injured")], rest=(3.0, 6.0))
+    assert more(p) == {"players missing": "home", "rest": "home", "last five games": "away", "home and away run": "away", "chances this season": "away"}
+    t = match_brief.render_facts(p, docs=[])
+    for needle in ("WHAT WEIGHS ON EACH TEAM", "players missing: more against Liverpool (regulars' worth of season minutes lost, where 1.0 is one player who has played every minute: Liverpool 0.9 (Key Man) v Tottenham 0.0)",
+                   "rest: more against Liverpool (days since the last game: Liverpool 3.0 v Tottenham 6.0)", "last five games: more against Tottenham (points: Liverpool 15 v Tottenham 0)",
+                   "Count: more against Liverpool on 2, more against Tottenham on 3."):
+        assert needle in t, needle
+    assert match_brief.burden_balance(match_brief.burdens(p)) == (None, "even") and match_brief.burden_balance(match_brief.burdens(burden_pack())) == ("away", "clearly")
+
+
+def test_small_differences_are_level_and_missing_data_is_left_out():
+    p = burden_pack(home_out=[("Squad Man", 180, "injured")], rest=(6.0, 9.0), form=("WDLWL", "WDLWD"), xg=(0.1, 0.0))
+    assert set(more(p).values()) == {None}                         # 20% of one player, a long break for both, one point, a tenth of a goal
+    assert match_brief.burden_balance(match_brief.burdens(p)) == (None, "even")
+    bare = fake_pack()
+    assert match_brief.burdens(bare) == [] and match_brief.burden_facts(bare) == "" == match_brief.burden_section(bare)
+
+
+def test_doubtful_players_can_leave_the_absences_open():
+    day = KO.strftime("%Y-%m-%d")
+    p = burden_pack(home_out=[("Doubt", 880, "doubtful"), ("Due Back", 450, "injured", day)], away_out=[("Banned", 600, "suspended", day)])
+    row = match_brief.burdens(p)[0]
+    assert row["more"] is None and row["depends"] and "Liverpool 0.0 v Tottenham 0.7 (Banned); if the doubtful players miss out too: Liverpool 1.5 (Doubt, Due Back) v Tottenham 0.7" in row["text"]
+    sec = match_brief.burden_section(p)
+    assert "- **Players missing: depends on the doubtful players.** Regulars' worth" in sec and "does not mean that it will lose" in sec and "level or open on 2" in sec
+
+
+def test_the_named_team_is_read_from_the_line():
+    f = lambda who: match_brief.affected_side(f"**Verdict** \u2013 Hard; Liverpool lead.\n\n{who}\n\n**Why it is hard to call**\n1. x", fake_pack())
+    assert f("**More negatively affected: Tottenham** \u2013 more than Liverpool, who lost nobody.") == "away"
+    assert f("**More negatively affected: LIVERPOOL**\nTwo regulars are out.") == "home" and f("### More negatively affected: Liverpool") == "home"
+    assert f("**More negatively affected:** Liverpool - two are out") == "home" and f("**More negatively affected: about equal** - both miss one") == "equal"
+    assert f("") is None and f("**More negatively affected: hard to say**") is None
+
+
+def test_naming_the_other_team_needs_an_article():
+    p, f = burden_pack(), match_brief.affected_problems                # everything decided speaks against Tottenham
+    line = "**Verdict** \u2013 Clear.\n\n**More negatively affected: {}** \u2013 {}\n\n**What still leaves it open**\n1. A thing [4]"
+    assert f(line.format("Tottenham", "form."), p) == []
+    assert "clearly more against Tottenham" in f(line.format("Liverpool", "tired."), p)[0] and len(f(line.format("about equal", "both."), p)) == 1        # the [4] belongs to another part
+    assert f(line.format("Liverpool", "three players fell ill today [3]."), p) == []
+    assert "is missing" in f("**Verdict** Clear.", p)[0]
+
+
+def test_the_tool_says_it_when_the_model_does_not():
+    f = match_brief.ensure_affected
+    t = f("**Verdict** \u2013 Clear.\n\n**What still leaves it open**\n1. x", burden_pack())
+    assert t.index("**Verdict**") < t.index("**More negatively affected: Tottenham** - worked out by the tool") < t.index("**What still leaves it open**")
+    assert match_brief.affected_side(t, burden_pack()) == "away" and f(t, burden_pack()) == t
+    assert "about equal" in f("x", burden_pack(home_out=[("Key Man", 810, "injured")])) and "not known" in f("x", fake_pack())
+    assert f("**More negatively affected: hard to say** - x\n\n**Why it is hard to call**\n1. y", burden_pack()).count("More negatively affected") == 1
+
+
+def test_both_copy_prompts_ask_for_it_too():
+    assert "WHICH TEAM IS MORE NEGATIVELY AFFECTED" in match_brief.gemini_prompt("F") and "which team is more negatively affected" in match_brief.round_prompt(["F"], "R")
+
+
+def test_the_kind_of_burden_is_checked():
+    """A live run named the right team 'mainly' for its team news although the absences were about level and the form was not."""
+    p, f = burden_pack(), match_brief.affected_problems
+    line = "**More negatively affected: {}** \u2013 {}\n\n**Why it is hard to call**\n1. x"
+    assert "What is against Tottenham is form, not team news." in match_brief.burden_facts(p) and "against Liverpool is" not in match_brief.burden_facts(p)
+    assert "mainly form, not team news" in f(line.format("Tottenham", "The impact is mainly **team news** [3]."), p)[0]
+    assert f(line.format("Tottenham", "This is mainly form, not team news."), p) == [] and f(line.format("Tottenham", "Ten points fewer; their main absentee is back."), p) == []
+    q = burden_pack(home_out=[("Key Man", 810, "injured")])
+    assert f(line.format("Liverpool", "Mainly team news: Key Man is out."), q) == [] and "mainly team news, not form" in f(line.format("Liverpool", "It is mostly their form."), q)[0]
+
+
+def test_other_slips_of_that_live_run_are_caught():
+    m = match_brief
+    assert m.clean_answer("out [5\u201112\u20119\u201110] and [1, 2], back [3], 2026-12-30, [12]") == "out [5][12][9][10] and [1][2], back [3], 2026-12-30, [12]"
+    both = "**How they are playing** \u2013 Liverpool create more. {}\n\n**Still unknown** \u2013 Tottenham's keeper"
+    assert m.one_team_left_out(both.format(""), fake_pack()) == ["'How they are playing' says nothing about Tottenham"]
+    assert m.one_team_left_out(both.format("Spurs and Tottenham do not."), fake_pack()) == [] and m.one_team_left_out("no such part", fake_pack()) == []
+    f = lambda t: m.wrong_comparisons(t, fake_pack(), "")
+    assert len(f("season xG created (+0.57) versus allowed (\u20110.01) is the only measure")) == 1
+    assert f("xG created minus allowed (-0.01)") == [] and f("xG created-minus-allowed -0.01") == [] and f("it allowed 0.59 a game") == []
+    p = burden_pack(form=("WLLDW", "LLLLL"))                         # every result there is by one goal
+    g = lambda t: m.false_margin_claims(t, p)
+    assert g("Liverpool had 2 defeats by a single goal") == [] and g("Liverpool: two of their three defeats by a single goal") == []
+    assert len(g("Liverpool had 1 win, with 3 defeats by a single goal")) == 1 and len(g("Liverpool had three wins by one goal")) == 1
+
+
+def test_xg_keeps_its_spelling_in_the_section():
+    assert "** xG created minus allowed a game" in match_brief.burden_section(burden_pack())
+
+
+def test_a_close_call_is_marked_and_changes_only_with_news():
+    """Two live runs on the same match named different teams: the data leaned only slightly, and the absences hung on doubtful players."""
+    p = burden_pack(home_out=[("James Hill", 880, "doubtful")], away_out=[("Victor Lindel\u00f6f", 700, "doubtful"), ("Tyrone Mings", 300, "suspended")], xg=(0.9, -0.1), form=("LLLLW", "WWWDL"))
+    rows = match_brief.burdens(p)
+    assert [r["more"] for r in rows] == [None, None, "home", "home", "away"] and match_brief.burden_balance(rows) == ("home", "slightly")
+    assert "ON BALANCE: slightly more against Liverpool." in match_brief.burden_facts(p) and "**On balance: slightly more against Liverpool** (more against Liverpool on 2" in match_brief.burden_section(p)
+    f = match_brief.affected_problems
+    line = "**More negatively affected: {}** \u2013 {}\n\n**Why it is hard to call**\n1. x"
+    assert f(line.format("Liverpool", "form."), p) == [] == f(line.format("about equal", "form against absences."), p)
+    assert len(f(line.format("Tottenham", "they look weaker."), p)) == 1 and len(f(line.format("Tottenham", "Mings is suspended [3]."), p)) == 1          # BSD's list has that already
+    assert f(line.format("Tottenham", "Lindel\u00f6f is confirmed out [3]."), p) == [] and len(f(line.format("Tottenham", "Lindel\u00f6f is doubtful [3]."), p)) == 1
+    assert f(line.format("Tottenham", "Mings is suspended [3]. Hill is fit again [4]."), p) == []
+    assert "mainly form" in f(line.format("Liverpool", "mainly a **team\u2011news** issue: Hill is doubtful [1]."), p)[0]
+    t = match_brief.ensure_affected(line.format("Liverpool", "form."), p)
+    assert "**More negatively affected: Liverpool (slightly)** \u2013 form." in t and match_brief.affected_side(t, p) == "home" and match_brief.ensure_affected(t, p) == t
+    clear = burden_pack()
+    assert "(slightly)" not in match_brief.ensure_affected(line.format("Tottenham", "form."), clear)
+
+
+def test_changes_the_articles_confirm_are_counted():
+    """Lines from two live runs: a left-back suspended and a midfielder banned that BSD did not list, and two listed players who were back."""
+    mk = lambda names: [{"id": i, "name": n, "apps": 10, "min": 900 - 90 * i, "goals": 0, "assists": 0, "rating": 7.0} for i, n in enumerate(names)]
+    p = burden_pack(form=("WWWWW", "WWWWW"), xg=(0, 0))
+    p["context"]["research"]["squads"] = {"home": mk(["Adrien Truffert", "James Hill", "Veljko Milosavljevi\u0107", "Lewis Cook", "Evanilson"]), "away": mk(["Jo\u00e3o Gomes", "Abel Bretones", "Enzo Boyomo", "Alysson"])}
+    ab = lambda i, n, st: {"player_id": i, "name": n, "availability": st, "injury_type": "", "expected_return": None, "position": "D"}
+    p["news"]["absences"] = {"home": [ab(1, "James Hill", "doubtful")], "away": [ab(1, "Abel Bretones", "injured"), ab(2, "Enzo Boyomo", "suspended")]}
+    notes = {"home": "- Adrien Truffert \u2013 suspended (five yellow cards), confirmed by club in [9] (2026\u201112\u201130) and [12]. He will miss the Villa game.\n"
+                     "- James Hill \u2013 not mentioned as injured or suspended in any document; availability is unverified [9].\n- Veljko Milosavljevi\u0107 \u2013 out (quad injury) mentioned in [5]; still out.\n"
+                     "- Lewis Cook \u2013 not mentioned in any document; status unverified.\n- Evanilson \u2013 available, mentioned in [12].\n- Marco Rose \u2013 manager, out of patience, confirmed [9]\n- \u00c1dri\u00e1n Truffert \u2013 suspended (confirmed) \u2013 already covered.",
+             "away": "- **Jo\u00e3o Gomes** \u2013 suspended (second of two\u2011game ban) \u2013 listed as absent in Mirror [13] and Al Jazeera [16].\n- Abel Bretones \u2013 fit, competing for left\u2011back spot [14].\n"
+                     "- Alysson \u2013 personal matters, may miss \u2013 reported by Mirror [13]\n- Enzo Boyomo \u2013 suspended, confirmed [14]"}
+    got = match_brief.article_changes(p, notes)
+    assert [(c["name"], c["kind"], c["cite"]) for c in got["home"]] == [("Adrien Truffert", "out", "[9][12]")]
+    assert [(c["name"], c["kind"], c["listed"]) for c in got["away"]] == [("Jo\u00e3o Gomes", "out", False), ("Abel Bretones", "back", True), ("Enzo Boyomo", "out", True)]
+    before = match_brief.burdens(p)[0]["text"]
+    row = match_brief.burdens({**p, "article_changes": got})[0]
+    assert "Liverpool 0.0 v Tottenham 1.7 (Abel Bretones, Enzo Boyomo)" in before
+    assert "Liverpool 1.0 (Adrien Truffert) v Tottenham 1.8 (Jo\u00e3o Gomes, Enzo Boyomo)" in row["text"]
+    assert "not on BSD's list: Adrien Truffert of Liverpool [9][12], Jo\u00e3o Gomes of Tottenham [13][16]; not counted, back according to the articles: Abel Bretones of Tottenham [14]" in row["text"]
+    both = {**notes, "away": "- Abel Bretones \u2013 fit [14]\n- Abel Bretones \u2013 out, confirmed [15]\n- Boyomo \u2013 doubtful [2]"}
+    assert match_brief.article_changes(p, both)["away"] == [] and match_brief.article_changes(p, {}) == {"home": [], "away": []}
+    # news already counted is no reason to go against the balance
+    assert not match_brief._newer_news("Truffert is suspended [9].", {**p, "article_changes": got}) and match_brief._newer_news("Truffert is suspended [9].", p)
+
+
+def test_whose_form_is_worse_is_checked_in_the_line():
+    """A live run called ten points from five games the 'poorer recent form' against four."""
+    p = burden_pack(home_out=[("Key Man", 810, "injured")], form=("LLLLW", "WWWDL"), xg=(0.9, -0.1))
+    f, line = match_brief.affected_problems, "**More negatively affected: Liverpool** \u2013 {}\n\n**Why it is hard to call**\n1. x"
+    assert "What is against Liverpool is both its team news and its form." in match_brief.burden_facts(p)
+    assert "recent form is worse at Liverpool, not Tottenham" in f(line.format("Key Man is out, while Tottenham's main drawback is its poorer recent form."), p)[0]
+    assert "both team news and form" in f(line.format("The weight comes mainly from team news rather than form."), p)[0]
+    for fine in ("Liverpool's poor recent form and Key Man's absence weigh most.", "Mainly team news, with form on top.", "Both count, while Tottenham allow more chances."):
+        assert f(line.format(fine), p) == [], fine
+
+
+def test_names_of_the_tools_own_lines_are_not_shown_as_sources():
+    assert match_brief.drop_labels("against stronger sides) [WHAT WEIGHS ON EACH TEAM]. More (RECORDS COMPARED) [3].") == "against stronger sides). More [3]."
