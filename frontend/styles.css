@@ -391,8 +391,8 @@ tbody tr:hover { background: var(--hover); }
 .chart-lib-warning { background: var(--amber-soft); border: 1px solid var(--amber); color: var(--amber); padding: 11px 14px; border-radius: var(--radius); font-size: 16px; margin-bottom: 12px; }
 .chart-legend { display: flex; gap: 6px 16px; flex-wrap: wrap; margin-bottom: 8px; font-size: var(--fs-s); color: var(--text); }
 .chart-legend .swatch { display: inline-flex; align-items: center; gap: 6px; }
-.chart-legend .dot, .margin-readout .dot, .margin-pick-table .dot, .margin-compare-table .dot { flex: none; width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
-.margin-readout .dot, .margin-pick-table .dot, .margin-compare-table .dot { margin-right: 5px; }
+.chart-legend .dot, .margin-readout .dot, .margin-pick-table .dot, .margin-simple-table .dot, .margin-compare-table .dot { flex: none; width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.margin-readout .dot, .margin-pick-table .dot, .margin-simple-table .dot, .margin-compare-table .dot { margin-right: 5px; }
 .chart-legend .dash { display: inline-block; width: 20px; height: 0; border-top: 3px dashed; }
 .chart-legend .dash.dash-solid { border-top-style: solid; }
 
@@ -418,6 +418,8 @@ tbody tr:hover { background: var(--hover); }
 .margin-pick-table th, .margin-pick-table td { padding: 8px 5px; }
 .margin-pick-table .odds-num { white-space: nowrap; overflow-wrap: normal; }
 .margin-pick-table .odds-num .small { font-size: var(--fs-xs); }
+.margin-simple-table { margin: 10px 0; max-width: 620px; }
+.margin-simple-table tbody tr:last-child { font-weight: 700; }
 .margin-compare-table { margin: 10px 0; }
 
 /* key under the 1X2 probability chart: which colour is which move shape */
@@ -656,6 +658,7 @@ tbody tr:hover { background: var(--hover); }
   .odds-table tr.odds-ref { background: var(--link-soft); }
   .odds-table tr.odds-ref td { background: none; }
   .margin-pick-table tr { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .margin-simple-table tr { grid-template-columns: repeat(3, 1fr); }
 }
 
 @media (max-width: 600px) {

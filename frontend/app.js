@@ -1899,19 +1899,30 @@ function marginHowTo(cfg, name, last) {
   const two = cfg.picks.length === 2;
   const i = cfg.picks.map((p, k) => k).sort((a, b) => last[`odds_${b}`] - last[`odds_${a}`])[0];
   const implied = 100 / last[`odds_${i}`];
-  return `<p>The margin is the bookmaker's cut, built into the odds. The chart shows it four ways:</p><ul>
-    <li><strong>Total margin</strong> (thick dashed line, left axis): 1/odds added up over every pick, minus 1.</li>
-    <li><strong>Margin in points</strong> (thin dashed lines, left axis): a pick's price-implied probability minus its fair probability. The picks add up to the total.</li>
-    <li><strong>Share of the margin</strong> (solid lines, right axis): that pick's slice of the total. The picks add up to 100%.</li>
-    <li><strong>Margin as % of stake</strong> (solid lines, lower chart): what a bet at that price loses on average per 100 staked, if the fair probability is right. This is the one that shows what a bet costs you.</li></ul>
-    <p><strong>Example, latest snapshot:</strong> ${name(i)} at ${fmtMargin(last[`odds_${i}`])}. The price implies ${fmtMargin(implied)}% and the fair probability is ${fmtMargin(last[`fair_${i}`])}%, so the margin is ${fmtMargin(last[`pp_${i}`])} points. ${fmtMargin(last[`pp_${i}`])} ÷ ${fmtMargin(implied)} = ${fmtMargin(last[`cost_${i}`])}% of stake (worked out before rounding).</p>
+  const sum = (key) => cfg.picks.reduce((t, p, k) => t + last[`${key}_${k}`], 0);
+  const row = (label, bet, worth, extra) => `<tr><td data-label="Pick" class="odds-book">${label}</td><td data-label="You bet" class="odds-num">${fmtMargin(bet)}</td><td data-label="Really worth" class="odds-num">${fmtMargin(worth)}</td><td data-label="Extra" class="odds-num">${fmtMargin(extra)}</td></tr>`;
+  return `<p><strong>In simple words:</strong> the bookie sells every bet for a bit more than it is worth. That extra is the <strong>margin</strong>.</p>
+    <p><strong>Think of a coin toss.</strong> Fair odds are 2.00, but the bookie gives 1.90. One person bets 100 on heads, another bets 100 on tails. The bookie collects 200, pays the winner 190 and keeps 10. That is 5 out of every 100 staked.</p>
+    <p><strong>Now this match, at the latest odds.</strong> This is what you would bet on each pick to get 100 back if it wins:</p>
+    <table class="odds-table margin-simple-table"><thead><tr><th>Pick</th><th>You bet</th><th>Really worth</th><th>Extra</th></tr></thead><tbody>${cfg.picks.map((p, k) => row(`<span class="dot" style="background:${p.color}"></span> ${name(k)}`, 100 / last[`odds_${k}`], last[`fair_${k}`], last[`pp_${k}`])).join("")}${row(two ? "Both together" : "All three together", 100 + last.total, sum("fair"), last.total)}</tbody></table>
+    <p>Every margin number comes from that table:</p><ul>
+    <li><strong>Total margin</strong> (thick dashed line, left axis) is the extra on ${two ? "both picks" : "all three picks"} together: ${fmtMargin(last.total)}%. It tells you how expensive the whole match is.</li>
+    <li><strong>Points</strong> (thin dashed lines, left axis) is the extra on one pick when you bet just enough to get 100 back. The points add up to the total margin.</li>
+    <li><strong>Share</strong> (solid lines, right axis) is that pick's slice of the total margin. The shares add up to 100%.</li>
+    <li><strong>% of stake</strong> (solid lines, lower chart) is the extra when you bet a full 100 on one pick: what you lose on average per 100, over many bets. It does not add up to anything, so read each pick on its own.</li></ul>
+    <p><strong>Points and % of stake are the same extra, for two bet sizes.</strong> Take ${name(i)} at ${fmtMargin(last[`odds_${i}`])}. You bet only ${fmtMargin(implied)} to get 100 back, and ${fmtMargin(last[`pp_${i}`])} of that is extra. A full 100 is ${fmtMargin(last[`odds_${i}`])} times bigger, so the extra is too: ${fmtMargin(last[`pp_${i}`])} × ${fmtMargin(last[`odds_${i}`])} = ${fmtMargin(last[`cost_${i}`])}% of stake (worked out before rounding). That is why long odds can look ordinary in points but expensive in % of stake.</p>
+    <p><strong>Which one to read:</strong></p><ul>
+    <li>How expensive is the whole match? <strong>Total margin.</strong></li>
+    <li>How is it split between the picks? <strong>Points</strong> or <strong>Share.</strong></li>
+    <li>What does a bet on this pick cost me? <strong>% of stake.</strong></li></ul>
+    <p>They only tell you what a bet costs. None of them tells you who will win.</p>
     <p><strong>What is normal:</strong></p><ul>
     <li>The total usually falls as kickoff gets closer.</li>
     <li>Points and share sit near ${two ? "half" : "a third"} each${two ? "" : ", less evenly when there is a heavy favourite"}.</li>
     <li>The longest odds always have the highest % of stake here, because of how the split is calculated. A low share on a longshot is not a sign of value.</li>
     <li>When the odds move, the split moves too, because it is calculated from the same odds. It is not a separate signal.</li>
     ${cfg.hasLine ? "<li>Grey squares mark each change of the line, which changes what is being priced.</li>" : ""}</ul>
-    <p><strong>Keep in mind:</strong> Pinnacle does not publish how it splits its margin; the split comes from this tool's fair-probability formula.${two ? "" : " On 156,201 past matches that formula fitted real results as well as an even split."} No predictive value was found in the split (RESEARCH_FINDINGS.md sections 14 and 17).</p>
+    <p><strong>Keep in mind:</strong> "Really worth" is this tool's fair probability, an estimate. Pinnacle does not publish how it splits its margin; the split comes from this tool's formula.${two ? "" : " On 156,201 past matches that formula fitted real results as well as an even split."} No predictive value was found in the split (RESEARCH_FINDINGS.md sections 14 and 17).</p>
     <p>Move over or tap either chart to read every value at that moment in the line under them.</p>`;
 }
 
