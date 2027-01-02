@@ -2119,6 +2119,14 @@ function moveColoredData(rows, field, side, timeline) {
   return data;
 }
 
+// A line with its move colours. The chart library gives the value label on the axis, the dotted guide and the hover dot the colour of the line's last point,
+// so with a move in progress they no longer say whose value it is. A second, undrawn line with the same values carries those three in the side's own colour.
+function moveLineOn(chart, data, color) {
+  const series = lineOn(chart, data, color, { lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+  lineOn(chart, data.map(({ time, value }) => ({ time, value })), color, { lineVisible: false });
+  return series;
+}
+
 function renderMoveKey(timeline, detail) {
   const key = document.getElementById("key-1x2-moves");
   const notes = document.getElementById("notes-1x2-moves");
@@ -2131,7 +2139,7 @@ function renderMoveKey(timeline, detail) {
           `<div class="move-key-item${present.has(name) ? " seen" : ""}"><span class="move-key-line" style="background:${m.color}"></span><span><strong>${m.label}</strong> <span class="dim">${m.desc}</span></span></div>`
       )
       .join("") +
-    `<div class="move-key-item"><span class="move-key-line move-key-default"></span><span><strong>Normal colour</strong> <span class="dim">no move in progress</span></span></div>`;
+    `<div class="move-key-item"><span class="move-key-line move-key-default"></span><span><strong>Normal colour</strong> <span class="dim">no move in progress. The value on the axis always keeps the colour of its side: home, draw or away</span></span></div>`;
   const sideName = { home: detail.matchup.home_team, draw: "Draw", away: detail.matchup.away_team };
   const fmt = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const spans = timeline || [];
@@ -2236,9 +2244,9 @@ function renderCharts(detail) {
 
   const timeline = detail.move_spans || [];
   const c1 = makeChart("chart-1x2-prob");
-  const s1h = lineOn(c1, moveColoredData(ml, "fair_home_prob", "home", timeline), COLOR_HOME);
-  lineOn(c1, moveColoredData(ml, "fair_draw_prob", "draw", timeline), COLOR_DRAW);
-  const s1a = lineOn(c1, moveColoredData(ml, "fair_away_prob", "away", timeline), COLOR_AWAY);
+  const s1h = moveLineOn(c1, moveColoredData(ml, "fair_home_prob", "home", timeline), COLOR_HOME);
+  moveLineOn(c1, moveColoredData(ml, "fair_draw_prob", "draw", timeline), COLOR_DRAW);
+  const s1a = moveLineOn(c1, moveColoredData(ml, "fair_away_prob", "away", timeline), COLOR_AWAY);
   renderMoveKey(timeline, detail);
   const cutoffM = cutoffMarkers(ml, "fair_home_prob", cutoffs, pctFmt);
   s1h.setMarkers(cutoffM);
